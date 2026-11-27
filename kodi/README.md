@@ -1,11 +1,7 @@
-# mpvlib-kodi
+# KodiLibAndroid engine guide
 
-Kodi's playback engine as an Android library (AAR), with the API of mpv-android's `MPVLib`. mpvRx's
-`kodi` distribution plays with it instead of libmpv, behind mpvRx's own player screen.
-
-Kodi shows no interface of its own. It renders only video and subtitles, into Surfaces of the host
-app, and the host controls it with mpv's commands, properties and events through
-`org.xbmc.kodi.engine.KodiLib`.
+This guide covers how the engine works, the supported playback API, and how to build a distributable
+AAR. For installation and a playback example, see the [project README](../README.md).
 
 ## How it works
 
@@ -36,7 +32,8 @@ keeps global state and calls `exit(0)` when it quits. The AAR runs it headless:
 
 ## API
 
-`KodiLib` has `MPVLib`'s methods:
+`org.xbmc.kodi.engine.KodiLib` provides an mpv-style playback API. It does not implement every libmpv
+feature:
 
 | Area | Methods |
 |---|---|
@@ -87,8 +84,8 @@ mpv features Kodi doesn't have (filters, shaders, scripts, OSD, key bindings) ar
   Hable). Brightness and contrast work here only.
 - **Direct output** (`LAYER_VIDEO` attached as well): MediaCodec decodes straight to the host's
   video Surface, so HDR10, HDR10+, HLG and Dolby Vision reach an HDR display unchanged. The
-  `LAYER_GUI` Surface then only carries subtitles and must be translucent and above the video (mpvRx
-  uses a `SurfaceView` with `setZOrderMediaOverlay(true)`). Kodi's settings
+  `LAYER_GUI` Surface then only carries subtitles and must be translucent and above the video (for
+  example, a `SurfaceView` with `setZOrderMediaOverlay(true)`). Kodi's settings
   `videoplayer.convertdovi` (Dolby Vision profile 7 conversion) and
   `videoplayer.allowedhdrformats` (Dolby Vision and HDR10+ metadata) apply here.
 - **Vulkan:** Kodi 21 renders with OpenGL ES only on Android; it has no Vulkan renderer.
@@ -136,15 +133,18 @@ of them no longer applies:
 ./gradlew :kodi:assembleRelease   # kodi/build/outputs/aar/kodi-release.aar
 ```
 
-Requires Python 3, Git, CMake 3.22.1 and NDK 27.3.13750724. `kodi.properties` pins the Kodi tag and
-the official Kodi APKs with their SHA-256 checksums. `prepareKodi` (`scripts/prepare_kodi.py`)
-downloads and verifies them, sparse-clones Kodi's packaging sources at the tag, and generates
-`build/generated/kodi/`. Downloads are cached in `~/.cache/mpvlib-kodi` (`MPVLIB_KODI_CACHE`
-overrides this).
+Requires JDK 17, Python 3, Git, Android SDK platform 36, CMake `3.22.1`, and NDK `27.3.13750724`.
+[`kodi.properties`](kodi.properties) pins the Kodi tag and the official APK checksums. The
+`prepareKodi` task downloads and verifies those APKs, sparse-clones Kodi's packaging sources at
+the tag, and generates `kodi/build/generated/kodi/`. Downloads are cached in
+`~/.cache/kodilibandroid`. Set `KODILIBANDROID_CACHE` to override it (`MPVLIB_KODI_CACHE` is still
+accepted).
 
-Official APKs lack the patches above, so they are only good for quick local builds: Kodi then keeps
-its first GUI resolution, takes the audio focus, sees no HDR display and has no chapter titles or
-`kodi-video/*`. Published AARs package Kodi built from source:
+Official APKs lack the patches above, so they are suitable for development builds only: Kodi keeps
+its first GUI resolution, takes audio focus, sees no HDR display, and has no chapter titles or
+`kodi-video/*`. Published AARs package Kodi built from source. On Linux, follow the prerequisites in
+[Kodi's Android build guide](https://github.com/xbmc/xbmc/blob/21.3-Omega/docs/README.Android.md).
+Then build and package the desired ABI, for example:
 
 ```sh
 JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 ANDROID_HOME=$HOME/Android/Sdk \
@@ -168,12 +168,14 @@ Optional Gradle properties:
 
 ### CI and releases
 
-`.github/workflows/kodi.yml` builds Kodi from source with the patches for every ABI (cached by Kodi
-tag, patches and build scripts), packages the AAR and checks that `libkodi.so` contains the patches.
-Pushing a `kodi-v<aar.version>` tag, or running the workflow manually with `publish`, publishes
-`mpvlib-kodi-<aar.version>.aar`, its `.sha256` and `SOURCES.txt` as the prerelease
-`kodi-v<aar.version>` (these tags don't start the `v*.*.*` release workflow). Bump `aar.version` in
-`kodi.properties` for every published change.
+[GitHub Actions](../.github/workflows/kodi.yml) builds and checks the AAR with official APKs on
+pull requests and pushes to `main`. Tag builds and manual runs compile patched Kodi APKs for all
+three ABIs and verify that the expected patch markers are present in each `libkodi.so`.
+
+To publish a prerelease, bump `aar.version` in [`kodi.properties`](kodi.properties), then push
+`kodi-v<aar.version>` or run the workflow manually with `publish` enabled. The release includes
+`kodilibandroid-<aar.version>.aar`, its SHA-256 checksum, and `SOURCES.txt`. Use a new version for
+each publication; existing release files are not replaced.
 
 ## Using it in an app
 

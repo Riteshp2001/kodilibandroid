@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the mpvlib-kodi AAR inputs from an official Kodi release.
+"""Generate the KodiLibAndroid AAR inputs from Kodi APKs.
 
 Outputs (all under --out, regenerated from scratch on every run):
   java/     Kodi's Android Java glue, generated from tools/android/packaging/xbmc/src/*.java.in
@@ -472,9 +472,9 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--properties", type=Path, default=here / "kodi.properties")
-    parser.add_argument("--cache", type=Path,
-                        default=Path(os.environ.get("MPVLIB_KODI_CACHE",
-                                                    Path.home() / ".cache/mpvlib-kodi")))
+    cache_dir = os.environ.get("KODILIBANDROID_CACHE") or os.environ.get(
+        "MPVLIB_KODI_CACHE", Path.home() / ".cache/kodilibandroid")
+    parser.add_argument("--cache", type=Path, default=Path(cache_dir))
     parser.add_argument("--kodi-source", help="existing Kodi source tree (default: sparse clone)")
     parser.add_argument("--abis", help="comma-separated subset of apk.abis")
     parser.add_argument("--apk", action="append", default=[], metavar="ABI=PATH",
@@ -528,14 +528,15 @@ def main():
         provenance.append(f"  {abi}: {apks[abi].name} sha256={sha256_of(apks[abi])}")
     if local_apks:
         # scripts/build-kodi-source.sh applies every patch in kodi/patches to its checkout.
-        provenance.append("Local APKs are source builds of the tag above with these mpvlibAndroid patches:")
+        provenance.append("Local APKs are source builds of the tag above with these KodiLibAndroid patches:")
         for patch in sorted((here / "patches").glob("*.patch")):
             provenance.append(f"  kodi/patches/{patch.name} sha256={sha256_of(patch)}")
     provenance += [
         f"Assets taken from the {asset_abi} package; binary add-on <platform> tags set to android.",
         "Java glue generated from tools/android/packaging/xbmc/src with package org.xbmc.kodi;",
-        "patches: see mpvlibAndroid kodi/scripts/prepare_kodi.py (JAVA_PATCHES); Main, XBMCMainView,",
+        "patches: see kodi/scripts/prepare_kodi.py (JAVA_PATCHES); Main, XBMCMainView,",
         "XBMCVideoView and XBMCMediaSession replaced by headless versions; skin.mpvlib.headless added.",
+        "Wrapper and patches: https://github.com/Riteshp2001/kodilibandroid",
         f"Source code: https://github.com/xbmc/xbmc/tree/{props['kodi.tag']}",
         "",
     ]

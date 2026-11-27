@@ -2,7 +2,7 @@
 <!-- Skin of the headless Kodi engine: it draws nothing but the video layer and subtitles.
      Missing window files are intended; Kodi cannot show those windows, and modal dialogs
      without a file are closed (cancelled) immediately. -->
-<addon id="skin.mpvlib.headless" version="1.0.0" name="Headless" provider-name="mpvlibAndroid">
+<addon id="skin.mpvlib.headless" version="1.0.0" name="Headless" provider-name="KodiLibAndroid">
   <requires>
     <import addon="xbmc.gui" version="5.17.0"/>
   </requires>

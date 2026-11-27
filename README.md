@@ -1,174 +1,77 @@
-# mpvlib Android
+# KodiLibAndroid
 
-**MpvRx / mpvlibAndroid** — An Android video player library built on mpv.
+Embed Kodi's playback engine in an Android app without shipping Kodi's interface. The engine runs
+in the host app's `:kodi` process and renders video and subtitles into Android surfaces supplied by
+the app. `KodiLib` exposes a subset of mpv-style commands, properties, and events without depending on
+libmpv.
 
-## What is This?
+- **Android:** 7.0 (API 24) and newer
+- **Native ABIs:** `arm64-v8a`, `armeabi-v7a`, `x86` (no `x86_64`)
+- **Playback:** OpenGL ES rendering, with optional direct MediaCodec output for HDR
 
-This library brings the full power of mpv to Android — play any video, generate thumbnails, and more. All through a simple Kotlin API.
+## Install
 
-## Features
+Download an AAR from [GitHub Releases](https://github.com/Riteshp2001/kodilibandroid/releases)
+and save it as `app/libs/kodilibandroid.aar` in your app. Older prereleases retain their original
+`mpvlib-kodi-*.aar` filenames and checksums.
 
-### 🎥 Core Video Playback
-- Full mpv engine on Android — play virtually any media file
-- 200+ formats supported (mp4, mkv, avi, mov, webm, flac, mp3, gif, etc.)
-- 15+ network protocols: http, https, rtmp, rtmps, rtp, rtsp, mms, tcp, udp, and more
-- Android Surface rendering with hardware acceleration
-- SOFA HRTF spatial audio through FFmpeg's libmysofa-powered `sofalizer` filter
+Add it to the app module's `build.gradle.kts` along with the dependencies not carried by a standalone
+AAR:
 
-### 🖼️ Thumbnail Generation
-- Two engines: mpv-based and direct FFmpeg
-- Hardware-accelerated with MediaCodec
-- Sync, async, and batch modes
-- ~50-100ms per thumbnail
-
-### 📜 Scripting
-- **LuaJIT** 2.1 — mpv Lua scripts work as-is
-- **JavaScript** via MuJS 1.3.9
-
-### 🔒 Security
-- SSL/TLS via MbedTLS
-- Mozilla CA bundle dated 2026-10-20, matching [mpv-android commit 62013d4](https://github.com/mpv-android/mpv-android/commit/62013d44a6d30c26649a07c703c7626e9dd2ea99)
-- Secure streaming by default
-
-### 🎨 Video Output
-- Vulkan rendering via libplacebo + shaderc
-- GPU shader cache support
-- Subtitle rendering with libass + HarfBuzz + FriBidi, with fontconfig fallback to the Android system fonts
-- Rounded subtitle background boxes (`--sub-back-radius` with `--sub-border-style=background-box`)
-- Decomposed (NFD) Korean subtitles drawn as whole Hangul syllables, not separate jamo
-- AV1 decoding via dav1d
-
-### ⚡ Modern Android API
-- Kotlin-friendly with StateFlow / Flow support
-- Observe any mpv property reactively
-- Typed property delegates (Int, Long, Float, Double, Boolean, String, Node)
-
-## Requirements
-
-- Android 7.0+ (API 24+)
-- Android Studio
-- JDK 17+
-
-## Quick Start
-
-### Installation
-
-1. Download the AAR from [releases](https://github.com/Riteshp2001/mpvlibAndroid/releases)
-2. Place it in `app/libs/`
-3. Add to your `build.gradle`:
-
-```gradle
+```kotlin
 dependencies {
-    implementation(files("libs/mpvlib.aar"))
+    implementation(files("libs/kodilibandroid.aar"))
+    implementation("androidx.tvprovider:tvprovider:1.1.0-alpha01")
+    implementation("com.google.code.gson:gson:2.10.1")
+}
+
+android {
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
 }
 ```
 
-### Basic Usage
+The host app must provide a compatible `libc++_shared.so` for every ABI it ships with Kodi. It must
+also skip its normal app initialization in the `:kodi` process.
+
+## Play media
+
+Once the host's `SurfaceView` has a valid surface, for example in `SurfaceHolder.Callback.surfaceCreated`:
 
 ```kotlin
-import is.xyz.mpv.MPVLib
+import org.xbmc.kodi.engine.KodiLib
 
-MPVLib.create(context)
-MPVLib.init()
-
-// Play anything — local file, stream
-MPVLib.command("loadfile", "/sdcard/video.mp4")
-
-// Controls
-MPVLib.setPropertyBoolean("pause", true)
-MPVLib.setPropertyBoolean("pause", false)
-
-// Thumbnail
-FastThumbnails.initialize(context)
-FastThumbnails.generate("video.mp4", positionSec = 30.0, width = 320)
+KodiLib.create(context)
+KodiLib.attachSurface(holder.surface)
+KodiLib.command("loadfile", mediaUrl)
 ```
 
-## Building from Source
+Detach the surface when it is destroyed. When finished with playback, call `KodiLib.destroy()` off
+the main thread.
 
-### Prerequisites
+## Build from source
 
-```bash
-sudo apt install openjdk-17-jdk ninja-build cmake autoconf automake \
-    libtool-bin pkg-config meson wget
+For a quick local build, install JDK 17, Python 3, Git, and the Android SDK with platform 36, NDK
+`27.3.13750724`, and CMake `3.22.1`. Then run:
+
+```sh
+./gradlew :kodi:assembleRelease
 ```
 
-### Commands
-
-```bash
-./buildscripts/download.sh    # Download SDK, NDK, and dependencies
-./buildscripts/buildall.sh    # Build everything (all 4 ABIs)
-./buildscripts/docker-build.sh # Or build with Docker
-```
-
-Output: `app/build/outputs/aar/app-release.aar`
-
-### Embedded Kodi (experimental, `kodi` branch)
-
-The `kodi` module packages Kodi 21.3's Android engine as a separate `mpvlib-kodi` AAR that runs Kodi in
-the host app's `:kodi` process. See [kodi/README.md](kodi/README.md).
-
-```bash
-./gradlew :kodi:assembleRelease    # kodi/build/outputs/aar/kodi-release.aar
-```
-
-## Supported ABIs
-
-- `arm64-v8a` (64-bit ARM)
-- `armeabi-v7a` (32-bit ARM)
-- `x86_64` (64-bit x86)
-- `x86` (32-bit x86)
-
-## Key Classes
-
-| Class | Purpose |
-|-------|---------|
-| `MPVLib` | Main API — init, play, pause, seek, properties, events |
-| `BaseMPVView` | Drop-in video surface for XML layouts |
-| `FastThumbnails` | Generate thumbnails sync/async/batch |
-| `Utils` | File helpers, metadata, storage, version info |
-| `MPVNode` | Handle complex mpv data types |
-
-All native dependency versions packaged into the AAR are available through
-`Utils.VERSIONS`. Use the individual fields (for example,
-`Utils.VERSIONS.mpv`, `Utils.VERSIONS.mpvClientApi`,
-`Utils.VERSIONS.ffmpeg`, and `Utils.VERSIONS.libAvcodec`) or iterate over the
-stable display map. Player/release versions are reported separately from
-their library API/ABI versions:
-
-```kotlin
-Utils.VERSIONS.dependencies.forEach { (name, version) ->
-    println("$name: $version")
-}
-```
-
-## What's Inside
-
-| Component | Version |
-|-----------|---------|
-| mpv | 0.42.0 |
-| FFmpeg | n9.1 |
-| libplacebo | latest |
-| shaderc | Android NDK bundled version |
-| libass | latest |
-| fontconfig | 2.18.4 |
-| dav1d | latest |
-| libmysofa | 1.3.5 |
-| LittleCMS2 | 2.20 |
-| LuaJIT | 2.1 |
-| MuJS (JavaScript) | 1.3.11 |
-| MbedTLS | 3.6.8 |
-| HarfBuzz | 15.2.0 |
-| FreeType | 2.15.0 |
-| FriBidi | 1.0.18 |
-| libunibreak | 8.0.1 |
-| Android NDK | r30 |
-| Min API | 24 (Android 7.0) |
+The build produces `kodi/build/outputs/aar/kodi-release.aar`. By default this packages verified
+official Kodi APKs **without** the engine patches. For release builds, see the
+[patched native build instructions](kodi/README.md#build). The [engine guide](kodi/README.md)
+also covers the API, architecture, surface setup, and HDR behavior.
 
 ## License
 
-**MIT License** — See [LICENSE](LICENSE).
+See the [wrapper's license](LICENSE). The AAR includes Kodi (GPL-2.0-or-later) and third-party
+components under their own licenses. See `assets/kodi/LICENSE.md` and `assets/kodi/SOURCES.txt` in
+the AAR, the [upstream Kodi source](https://github.com/xbmc/xbmc), and the
+[engine patches](kodi/patches).
 
-## Credits
-
-- [mpv](https://mpv.io/)
-- Original authors: Ilya Zhuravlev and sfan5
+Kodi is a registered trademark of the XBMC Foundation. KodiLibAndroid is not an official Kodi project
+and is not endorsed by the XBMC Foundation.
