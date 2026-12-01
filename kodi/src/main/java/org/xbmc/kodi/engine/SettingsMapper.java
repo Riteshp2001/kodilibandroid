@@ -1,5 +1,8 @@
 package org.xbmc.kodi.engine;
 
+import android.content.Context;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.util.Log;
 
 import org.json.JSONObject;
@@ -197,6 +200,8 @@ final class SettingsMapper
   {
     List<String> codecs = PlayerBridge.splitList(value == null ? "" : value.toLowerCase(Locale.ROOT));
     boolean any = !codecs.isEmpty();
+    // Kodi passes nothing through while audio is resampled to the playback clock (tempo).
+    setting("videoplayer.usedisplayasclock", !any);
     setting("audiooutput.passthrough", any);
     if (!any)
       return;
@@ -221,12 +226,48 @@ final class SettingsMapper
       case "5.1":
         layout = 8;
         break;
+      case "auto-safe":
+        // As mpv: stereo, unless a multichannel output (HDMI, S/PDIF) is connected. Kodi then
+        // downmixes itself; multichannel PCM to a phone's stereo output stutters on some devices.
+        int channels = multichannelOutputChannels();
+        layout = channels >= 8 ? 10 : channels >= 6 ? 8 : 1;
+        break;
       default:
-        // auto, auto-safe and anything larger: up to 7.1, as far as the output device takes it.
+        // auto and anything larger: up to 7.1, as far as the output device takes it.
         layout = 10;
         break;
     }
     setting("audiooutput.channels", layout);
+  }
+
+  /** Most channels a connected HDMI or digital output takes; 2 without one. */
+  private int multichannelOutputChannels()
+  {
+    Context context = mBridge.context();
+    AudioManager audio = context != null ? context.getSystemService(AudioManager.class) : null;
+    if (audio == null)
+      return 2;
+    int max = 2;
+    for (AudioDeviceInfo device : audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS))
+    {
+      switch (device.getType())
+      {
+        case AudioDeviceInfo.TYPE_HDMI:
+        case AudioDeviceInfo.TYPE_HDMI_ARC:
+        case AudioDeviceInfo.TYPE_HDMI_EARC:
+        case AudioDeviceInfo.TYPE_LINE_DIGITAL:
+          int[] counts = device.getChannelCounts();
+          // No counts: the device takes any channel count.
+          if (counts.length == 0)
+            max = Math.max(max, 8);
+          for (int count : counts)
+            max = Math.max(max, count);
+          break;
+        default:
+          break;
+      }
+    }
+    return max;
   }
 
   private void setting(String id, Object value)

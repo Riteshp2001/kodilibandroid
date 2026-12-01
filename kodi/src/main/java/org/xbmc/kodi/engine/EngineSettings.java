@@ -47,8 +47,12 @@ final class EngineSettings
     s.put("musicplayer.visualisation", "");
     // Display modes belong to the host application's window.
     s.put("videoplayer.adjustrefreshrate", "0");
-    // Required for playback speeds other than 1 with audio (Kodi's "tempo").
+    // Audio follows the playback clock by resampling, which Kodi's "tempo" (playback speeds other
+    // than 1 with audio) requires. In engine mode that clock is the system clock, not the display
+    // (patches/0006); SettingsMapper turns this off for passthrough, which cannot be resampled.
     s.put("videoplayer.usedisplayasclock", "true");
+    // No interface sounds (navigation, notifications) over the host's playback.
+    s.put("audiooutput.guisoundmode", "0");
     s.put("general.addonupdates", "2");
     s.put("general.addonnotifications", "false");
     // No network services: the engine is controlled only through KodiLib.

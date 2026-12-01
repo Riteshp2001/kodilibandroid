@@ -17,18 +17,24 @@ keeps global state and calls `exit(0)` when it quits. The AAR runs it headless:
   their native methods, which `libkodi.so` registers.
 - **No GUI.** Kodi starts with `skin.mpvlib.headless` (`headless/`), a skin that draws nothing but
   video and subtitles. `EngineSettings` writes the settings a headless engine needs on every start:
-  that skin, no screensaver or pause dimmer, no refresh-rate switching, no network services. Neither
-  an older `guisettings.xml` nor a runtime change can bring Kodi's GUI back.
+  that skin, no screensaver or pause dimmer, no interface sounds, no refresh-rate switching, no
+  network services. Neither an older `guisettings.xml` nor a runtime change can bring Kodi's GUI
+  back.
 - **Host Surfaces.** Kodi renders into Surfaces of the host app, passed over Binder: the GUI layer
   (`LAYER_GUI`) and, optionally, the video layer (`LAYER_VIDEO`, see below). Until the host
   attaches one, Kodi renders off-screen. Kodi positions the video inside the layer, and the engine
   reports that rectangle as `android-video-rect` and to `VideoRectObserver`s.
 - **mpv dialect.** `PlayerBridge` translates mpv's commands, properties and events to Kodi's
   JSON-RPC API, which runs in-process (`EngineBridge`), and polls Kodi's player state. `fd://N`
-  arguments are served to Kodi over loopback HTTP with range requests (`FdStreamServer`).
-- **Assets.** On the first start, and after every app update, `AssetInstaller` extracts
-  `assets/kodi/kodi-assets.zip` (about 60 MB: Kodi's add-ons, Python and the headless skin) into
-  `<cacheDir>/apk/assets`, Kodi's home directory.
+  arguments are served to Kodi over loopback HTTP with range requests (`FdStreamServer`). A file
+  loaded with `pause=yes` is paused in Kodi as soon as its player exists, before playback starts,
+  so the host's unpause doesn't make Kodi resync its audio right after the start.
+- **Assets.** `AssetInstaller` extracts `assets/kodi/kodi-assets.zip` (about 60 MB: Kodi's
+  add-ons, Python and the headless skin) into `<cacheDir>/apk/assets`, Kodi's home directory, on
+  the first start and whenever the archive's checksum changes. The archive is reproducible, so an
+  app update with the same Kodi build doesn't extract it again. Kodi's optional
+  `service.xbmc.versioncheck` add-on is left out: it would start Python and go online during
+  playback.
 
 ## API
 
@@ -59,7 +65,9 @@ mpv properties and options the engine maps to Kodi:
 - **Tracks:** `track-list` (also paths such as `track-list/0/lang`), `aid`, `sid`, `vid`,
   `sub-visibility`, `sub-delay`, `audio-delay`, `sub-add`.
 - **Audio:** `volume` (mpv's cubic scale on Kodi's 60 dB range; above 100 through Kodi's volume
-  amplification, up to `volume-max`), `mute`, `audio-spdif` (passthrough), `audio-channels`.
+  amplification, up to `volume-max`), `mute`, `audio-spdif` (passthrough; Kodi then doesn't sync
+  video to the display clock, because passthrough audio can't be resampled), `audio-channels`
+  (`auto-safe` is stereo unless an HDMI or digital output takes multichannel PCM).
 - **Video:** `hwdec` (`no` decodes with FFmpeg, anything else with MediaCodec; a playing file
   re-opens at its position), `video-zoom`, `video-aspect-override` and `panscan` (Kodi's view
   modes), `brightness`, `contrast`, `video-params` (with HDR transfer and primaries) and

@@ -69,6 +69,9 @@ final class PlayerBridge implements XBMCMediaSession.Listener
 
   private static final String TAG = "KodiEngine";
   private static final long POLL_ACTIVE_MS = 200;
+  // While a file opens: a file loaded paused is paused before it starts, and the client learns
+  // about the first frame sooner.
+  private static final long POLL_LOADING_MS = 40;
   private static final long POLL_IDLE_MS = 1000;
   private static final long DETAILS_INTERVAL_MS = 2000;
   private static final long LOAD_TIMEOUT_MS = 90_000;
@@ -106,6 +109,10 @@ final class PlayerBridge implements XBMCMediaSession.Listener
   private boolean mSawPlayer;
   private boolean mSessionStopped;
   private boolean mRestartPending;
+  // mpv starts a file loaded with pause=yes paused; Kodi starts playing at once. Pausing Kodi
+  // after the start and resuming right away (the client unpauses once it has set the file up)
+  // makes it resync its audio, so the file is paused in Kodi as soon as its player exists.
+  private boolean mHoldPaused;
   private int mPlayerId = -1;
   private double mTimePos;
   private double mDuration;
@@ -190,6 +197,11 @@ final class PlayerBridge implements XBMCMediaSession.Listener
     Map<String, String> copy = new LinkedHashMap<>(mPublished);
     for (Map.Entry<String, String> e : copy.entrySet())
       mSink.property(e.getKey(), e.getValue());
+  }
+
+  Context context()
+  {
+    return mContext;
   }
 
   boolean isPlaying()
@@ -473,6 +485,7 @@ final class PlayerBridge implements XBMCMediaSession.Listener
     mExternalSubs.clear();
     if (opts.containsKey("pause"))
       mPause = parseFlag(opts.get("pause"), mPause);
+    mHoldPaused = mPause;
     mPhase = Phase.LOADING;
 
     publish("idle-active", "no");
@@ -508,7 +521,7 @@ final class PlayerBridge implements XBMCMediaSession.Listener
       endFile("error", "Kodi refused to open " + url, true);
       return;
     }
-    schedulePoll(100);
+    schedulePoll(POLL_LOADING_MS);
   }
 
   private void stopKodiPlayback()
@@ -630,6 +643,7 @@ final class PlayerBridge implements XBMCMediaSession.Listener
     }
     Log.i(TAG, "reopening " + mPath + " at " + num(target));
     mPhase = Phase.LOADING;
+    mHoldPaused = mPause;
     mReopening = true;
     mLoadStarted = SystemClock.elapsedRealtime();
     mStopRequested = false;
@@ -654,7 +668,7 @@ final class PlayerBridge implements XBMCMediaSession.Listener
       endFile("error", "Kodi could not open " + mPath + " again", true);
       return;
     }
-    schedulePoll(100);
+    schedulePoll(POLL_LOADING_MS);
   }
 
   private void publishIdle()
@@ -718,7 +732,8 @@ final class PlayerBridge implements XBMCMediaSession.Listener
     {
       Log.e(TAG, "poll failed", e);
     }
-    schedulePoll(mPhase == Phase.IDLE || mPhase == Phase.EOF ? POLL_IDLE_MS : POLL_ACTIVE_MS);
+    schedulePoll(mPhase == Phase.IDLE || mPhase == Phase.EOF ? POLL_IDLE_MS
+                 : mPhase == Phase.LOADING ? POLL_LOADING_MS : POLL_ACTIVE_MS);
   }
 
   private void pollOnce()
@@ -762,6 +777,8 @@ final class PlayerBridge implements XBMCMediaSession.Listener
     }
     mSawPlayer = true;
     mPlayerId = playerId;
+    if (mPhase == Phase.LOADING && mHoldPaused)
+      holdPausedAtStart(playerId);
 
     JSONObject props = rpc("Player.GetProperties", obj("playerid", playerId, "properties",
         arr("time", "totaltime", "percentage", "speed", "canseek", "live", "cachepercentage")));
@@ -783,7 +800,7 @@ final class PlayerBridge implements XBMCMediaSession.Listener
     {
       if (!hasMedia || (!playing && !paused))
         return;
-      paused = fileLoaded(playerId, props) || paused;
+      paused = fileLoaded(playerId, props, paused);
     }
 
     publish("seekable", flag(props.optBoolean("canseek", true)));
@@ -816,8 +833,17 @@ final class PlayerBridge implements XBMCMediaSession.Listener
       pollDetails(playerId);
   }
 
-  /** Returns true when the file was paused as requested by the client. */
-  private boolean fileLoaded(int playerId, JSONObject props)
+  /** Pauses Kodi before the file starts; Kodi refuses until the player can pause. */
+  private void holdPausedAtStart(int playerId)
+  {
+    if (call("Player.PlayPause", obj("playerid", playerId, "play", false), true) == null)
+      return;
+    mHoldPaused = false;
+    Log.i(TAG, "holding " + mPath + " paused at its start");
+  }
+
+  /** Returns whether the file is paused, as the client requested. */
+  private boolean fileLoaded(int playerId, JSONObject props, boolean kodiPaused)
   {
     mPhase = Phase.PLAYING;
     boolean reopened = mReopening;
@@ -833,8 +859,11 @@ final class PlayerBridge implements XBMCMediaSession.Listener
       mSink.event(EVENT_VIDEO_RECONFIG, null);
       mSink.event(EVENT_AUDIO_RECONFIG, null);
     }
-    if (mPause)
-      rpc("Player.PlayPause", obj("playerid", playerId, "play", false));
+    // From here on Kodi follows the client's pause state (also when it was held paused at the
+    // start and the client unpaused meanwhile).
+    mHoldPaused = false;
+    if (mPause != kodiPaused)
+      rpc("Player.PlayPause", obj("playerid", playerId, "play", !mPause));
     applyPlaybackSettings(playerId);
     if (reopened)
       publish("seeking", "no");
@@ -1179,6 +1208,8 @@ final class PlayerBridge implements XBMCMediaSession.Listener
     // Kept open at its end, mpv pauses again at once: there is nothing left to play.
     mPause = pause || mPhase == Phase.EOF;
     publish("pause", flag(mPause));
+    if (mPhase == Phase.LOADING)
+      mHoldPaused = mPause;
     if (mPhase == Phase.PLAYING && mPlayerId >= 0)
     {
       rpc("Player.PlayPause", obj("playerid", mPlayerId, "play", !pause));
@@ -1798,6 +1829,12 @@ final class PlayerBridge implements XBMCMediaSession.Listener
 
   private Object call(String method, JSONObject params)
   {
+    return call(method, params, false);
+  }
+
+  /** Quiet calls are expected to fail at times (retries) and log no error. */
+  private Object call(String method, JSONObject params, boolean quiet)
+  {
     JSONObject request = obj("jsonrpc", "2.0", "id", ++mRequestId, "method", method);
     if (params != null)
       put(request, "params", params);
@@ -1809,8 +1846,9 @@ final class PlayerBridge implements XBMCMediaSession.Listener
       JSONObject r = new JSONObject(response);
       if (r.has("error"))
       {
-        Log.w(TAG, method + " failed: " + r.opt("error") + " params: "
-                   + redact(params != null ? toJson(params) : "{}"));
+        if (!quiet)
+          Log.w(TAG, method + " failed: " + r.opt("error") + " params: "
+                     + redact(params != null ? toJson(params) : "{}"));
         return null;
       }
       return r.opt("result");

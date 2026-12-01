@@ -147,6 +147,10 @@ ENGINE_GLUE = ["Main.java", "XBMCMainView.java", "XBMCVideoView.java", "XBMCMedi
 
 HEADLESS_SKIN = "skin.mpvlib.headless"
 
+# Optional system add-ons the engine leaves out. service.xbmc.versioncheck starts Python and asks
+# Kodi's servers for a newer version a few seconds after every start, in the middle of playback.
+EXCLUDED_ADDONS = ("service.xbmc.versioncheck",)
+
 # (file, old, new). `old` must occur exactly once (whitespace-insensitive).
 JAVA_PATCHES = [
     # Provider authorities: <host applicationId>.kodi.* instead of org.xbmc.kodi.*, matching
@@ -582,6 +586,8 @@ def build_assets(apk, out_assets, kodi_root, provenance, skin_dir):
         for name, info in sorted(items, key=lambda item: item[0]):
             if not name.startswith("assets/") or name.endswith("/"):
                 continue
+            if any(name.startswith(f"assets/addons/{addon}/") for addon in EXCLUDED_ADDONS):
+                continue
             data = src.read(info) if info is not None else extra[name]
             # System add-ons are always enabled, so Kodi can start with the headless skin.
             if name == ADDON_MANIFEST:
@@ -594,6 +600,11 @@ def build_assets(apk, out_assets, kodi_root, provenance, skin_dir):
             if name.endswith("/addon.xml") and PLATFORM_TAG.search(data):
                 data = PLATFORM_TAG.sub(b"<platform>android</platform>", data)
                 retagged.append(name)
+            # Timestamp-based .pyc files record their source's build time, which changed the
+            # archive, and the engine's checksum-keyed extraction, with every Kodi build. Extracted
+            # sources get the extraction time, so Python never matched the recorded time anyway.
+            if name.endswith(".pyc") and len(data) >= 16 and data[4:8] == b"\0\0\0\0":
+                data = data[:8] + b"\0\0\0\0" + data[12:]
             entry = zipfile.ZipInfo(name, date_time=ZIP_TIME)
             entry.compress_type = zipfile.ZIP_DEFLATED
             entry.external_attr = 0o644 << 16
@@ -679,7 +690,8 @@ def main():
         f"Assets taken from the {asset_abi} package; binary add-on <platform> tags set to android.",
         "Java glue generated from tools/android/packaging/xbmc/src with package org.xbmc.kodi;",
         "patches: see kodi/scripts/prepare_kodi.py (JAVA_PATCHES); Main, XBMCMainView,",
-        "XBMCVideoView and XBMCMediaSession replaced by headless versions; skin.mpvlib.headless added.",
+        "XBMCVideoView and XBMCMediaSession replaced by headless versions; skin.mpvlib.headless added;",
+        "left out: " + ", ".join(EXCLUDED_ADDONS) + ".",
         "Wrapper and patches: https://github.com/Riteshp2001/kodilibandroid",
         f"Source code: https://github.com/xbmc/xbmc/tree/{props['kodi.tag']}",
         "",

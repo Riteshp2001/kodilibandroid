@@ -83,8 +83,15 @@ final class AssetInstaller
     return true;
   }
 
+  /**
+   * The archive's checksum: an app update that keeps Kodi's assets does not extract them again
+   * (about 4000 files). The archive is reproducible, so it only changes with its contents.
+   */
   private static String stampKey(Context context)
   {
+    String checksum = KodiHost.assetChecksum(context);
+    if (!checksum.isEmpty())
+      return checksum;
     long updated = 0;
     try
     {
@@ -94,7 +101,7 @@ final class AssetInstaller
     catch (PackageManager.NameNotFoundException ignored)
     {
     }
-    return KodiHost.assetChecksum(context) + ":" + updated;
+    return "updated:" + updated;
   }
 
   private static String read(File file)
