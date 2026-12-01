@@ -1,0 +1,105 @@
+Headless engine mode: the host application's Files requests may access every path.
+
+Files.GetDirectory, Files.GetFileDetails and Files.SetFileDetails only accept paths inside Kodi's
+media sources (sources.xml) and a few virtual paths, because remote JSON-RPC clients must not
+browse the device. A headless engine has no sources, and its host application sends its requests
+through Kodi's in-process JNI transport (XBMCJsonRPC): with KODI_ENGINE_MODE set, those requests
+may access everything Kodi can read, such as local folders and network shares. Requests over the
+TCP, HTTP and WebSocket servers are restricted as before.
+
+diff --git a/xbmc/interfaces/json-rpc/FileOperations.cpp b/xbmc/interfaces/json-rpc/FileOperations.cpp
+index 4658e99..893108c 100644
+--- a/xbmc/interfaces/json-rpc/FileOperations.cpp
++++ b/xbmc/interfaces/json-rpc/FileOperations.cpp
+@@ -28,9 +28,32 @@
+ 
+ #include <memory>
+ 
++#if defined(TARGET_ANDROID)
++#include "platform/android/activity/JNIXBMCJsonHandler.h"
++#include "platform/android/activity/XBMCApp.h"
++#endif
++
+ using namespace XFILE;
+ using namespace JSONRPC;
+ 
++namespace
++{
++/*!
++ * Whether a client may access a path: Kodi's sources and virtual paths (see
++ * CFileUtils::RemoteAccessAllowed()), and for the host of a headless engine, which calls from Kodi's
++ * own process, everything Kodi can read.
++ */
++bool AccessAllowed(ITransportLayer* transport, const std::string& path)
++{
++#if defined(TARGET_ANDROID)
++  if (CXBMCApp::IsEngineMode() &&
++      dynamic_cast<jni::CJNIXBMCJsonHandler::CJNITransportLayer*>(transport) != nullptr)
++    return true;
++#endif
++  return CFileUtils::RemoteAccessAllowed(path);
++}
++} // namespace
++
+ JSONRPC_STATUS CFileOperations::GetRootDirectory(const std::string &method, ITransportLayer *transport, IClient *client, const CVariant &parameterObject, CVariant &result)
+ {
+   std::string media = parameterObject["media"].asString();
+@@ -76,7 +99,7 @@ JSONRPC_STATUS CFileOperations::GetDirectory(const std::string &method, ITranspo
+   CFileItemList items;
+   std::string strPath = parameterObject["directory"].asString();
+ 
+-  if (!CFileUtils::RemoteAccessAllowed(strPath))
++  if (!AccessAllowed(transport, strPath))
+     return InvalidParams;
+ 
+   std::vector<std::string> regexps;
+@@ -173,7 +196,7 @@ JSONRPC_STATUS CFileOperations::GetFileDetails(const std::string &method, ITrans
+   if (!CFileUtils::Exists(file))
+     return InvalidParams;
+ 
+-  if (!CFileUtils::RemoteAccessAllowed(file))
++  if (!AccessAllowed(transport, file))
+     return InvalidParams;
+ 
+   std::string path = URIUtils::GetDirectory(file);
+@@ -229,7 +252,7 @@ JSONRPC_STATUS CFileOperations::SetFileDetails(const std::string &method, ITrans
+   if (!CFileUtils::Exists(file))
+     return InvalidParams;
+ 
+-  if (!CFileUtils::RemoteAccessAllowed(file))
++  if (!AccessAllowed(transport, file))
+     return InvalidParams;
+ 
+   CVideoDatabase videodatabase;
+diff --git a/xbmc/platform/android/activity/JNIXBMCJsonHandler.h b/xbmc/platform/android/activity/JNIXBMCJsonHandler.h
+index 6681253..9dcd807 100644
+--- a/xbmc/platform/android/activity/JNIXBMCJsonHandler.h
++++ b/xbmc/platform/android/activity/JNIXBMCJsonHandler.h
+@@ -24,11 +24,10 @@ namespace jni
+     static void RegisterNatives(JNIEnv* env);
+ 
+ 
+-  protected:
+-    ~CJNIXBMCJsonHandler() override = default;
+-
+-    static jstring _requestJSON(JNIEnv* env, jobject thiz, jstring request);
+-
++    /*!
++     * The transport of JSON-RPC requests made by Java code of Kodi's own process (the engine host
++     * of a headless engine).
++     */
+     class CJNITransportLayer : public JSONRPC::ITransportLayer
+     {
+     public:
+@@ -41,6 +40,11 @@ namespace jni
+       int GetCapabilities() override;
+     };
+ 
++  protected:
++    ~CJNIXBMCJsonHandler() override = default;
++
++    static jstring _requestJSON(JNIEnv* env, jobject thiz, jstring request);
++
+     class CJNIClient : public JSONRPC::IClient
+     {
+     public:

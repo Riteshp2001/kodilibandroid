@@ -1,0 +1,162 @@
+Headless engine mode: the host receives Kodi's notifications; playback errors are notifications.
+
+Kodi tells JSON-RPC clients about player, playlist, application and library changes with
+notifications (Player.OnPlay, Player.OnAVStart, Player.OnSeek, Application.OnVolumeChanged, ...),
+which it only sends over its TCP and WebSocket servers. With KODI_ENGINE_MODE set, CXBMCApp passes
+every announcement, of any sender, to the engine host as the same notification JSON:
+org.xbmc.kodi.EngineBridge.onNotification(byte[]) is called with it as UTF-8 (a byte array, because
+JNI strings are modified UTF-8).
+
+A playback error (a file Kodi cannot open or play) opened an error dialog that a headless engine
+cannot show. In engine mode it is the notification Player.OnError instead, followed by
+Player.OnStop as before.
+
+diff --git a/xbmc/application/Application.cpp b/xbmc/application/Application.cpp
+diff --git a/xbmc/application/Application.cpp b/xbmc/application/Application.cpp
+index a05ffab..216aba5 100644
+--- a/xbmc/application/Application.cpp
++++ b/xbmc/application/Application.cpp
+@@ -3065,6 +3065,15 @@ bool CApplication::OnMessage(CGUIMessage& message)
+   }
+ 
+   case GUI_MSG_PLAYBACK_ERROR:
++#if defined(TARGET_ANDROID)
++    // A headless engine shows no dialog: its host learns about the failure from a notification,
++    // followed by Player.OnStop.
++    if (CXBMCApp::IsEngineMode())
++    {
++      CServiceBroker::GetAnnouncementManager()->Announce(ANNOUNCEMENT::Player, "OnError");
++      return true;
++    }
++#endif
+     HELPERS::ShowOKDialogText(CVariant{16026}, CVariant{16027});
+     return true;
+ 
+diff --git a/xbmc/platform/android/activity/XBMCApp.cpp b/xbmc/platform/android/activity/XBMCApp.cpp
+index 56c22af..66df238 100644
+--- a/xbmc/platform/android/activity/XBMCApp.cpp
++++ b/xbmc/platform/android/activity/XBMCApp.cpp
+@@ -43,6 +43,7 @@
+ #include "settings/SettingsComponent.h"
+ #include "threads/Event.h"
+ #include "utils/StringUtils.h"
++#include "utils/JSONVariantWriter.h"
+ #include "utils/TimeUtils.h"
+ #include "utils/URIUtils.h"
+ #include "utils/Variant.h"
+@@ -191,11 +192,96 @@ CXBMCApp::~CXBMCApp()
+ {
+ }
+ 
++namespace
++{
++/*!
++ * Hands a JSON-RPC notification to the engine host: static
++ * org.xbmc.kodi.EngineBridge.onNotification(byte[]), with the notification as UTF-8 JSON. A byte
++ * array, because JNI strings are modified UTF-8, which file names and tags need not be.
++ */
++void NotifyEngineHost(const std::string& json)
++{
++  static std::mutex lock;
++  static jclass bridge = nullptr;
++  static jmethodID onNotification = nullptr;
++  static bool unavailable = false;
++
++  JNIEnv* env = xbmc_jnienv();
++  if (env == nullptr)
++    return;
++  {
++    std::unique_lock<std::mutex> guard(lock);
++    if (unavailable)
++      return;
++    if (bridge == nullptr)
++    {
++      std::string name = std::string(CCompileInfo::GetClass()) + "/EngineBridge";
++      StringUtils::Replace(name, '/', '.');
++      jni::jhclass cls = CJNIContext::getClassLoader().loadClass(name);
++      if (env->ExceptionCheck())
++        env->ExceptionClear();
++      if (cls.get() != nullptr)
++      {
++        onNotification = env->GetStaticMethodID(cls.get(), "onNotification", "([B)V");
++        if (env->ExceptionCheck())
++          env->ExceptionClear();
++      }
++      if (cls.get() == nullptr || onNotification == nullptr)
++      {
++        CLog::Log(LOGERROR, "CXBMCApp: {} has no onNotification(byte[]); notifications are off",
++                  name);
++        unavailable = true;
++        return;
++      }
++      bridge = static_cast<jclass>(env->NewGlobalRef(cls.get()));
++    }
++  }
++
++  jbyteArray bytes = env->NewByteArray(static_cast<jsize>(json.size()));
++  if (bytes == nullptr)
++  {
++    env->ExceptionClear();
++    return;
++  }
++  env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(json.size()),
++                          reinterpret_cast<const jbyte*>(json.data()));
++  env->CallStaticVoidMethod(bridge, onNotification, bytes);
++  if (env->ExceptionCheck())
++  {
++    env->ExceptionDescribe();
++    env->ExceptionClear();
++  }
++  env->DeleteLocalRef(bytes);
++}
++} // namespace
++
++void CXBMCApp::ForwardAnnouncement(ANNOUNCEMENT::AnnouncementFlag flag,
++                                   const std::string& sender,
++                                   const std::string& message,
++                                   const CVariant& data)
++{
++  // What a JSON-RPC client receives (see JSONRPC::IJSONRPCAnnouncer).
++  CVariant notification;
++  notification["jsonrpc"] = "2.0";
++  notification["method"] =
++      std::string(ANNOUNCEMENT::AnnouncementFlagToString(flag)) + "." + message;
++  notification["params"]["data"] = data;
++  notification["params"]["sender"] = sender;
++
++  std::string json;
++  if (CJSONVariantWriter::Write(notification, json, true))
++    NotifyEngineHost(json);
++}
++
+ void CXBMCApp::Announce(ANNOUNCEMENT::AnnouncementFlag flag,
+                         const std::string& sender,
+                         const std::string& message,
+                         const CVariant& data)
+ {
++  // The engine host gets every announcement, of any sender, as a JSON-RPC notification.
++  if (IsEngineMode())
++    ForwardAnnouncement(flag, sender, message, data);
++
+   if (sender != CAnnouncementManager::ANNOUNCEMENT_SENDER)
+     return;
+ 
+diff --git a/xbmc/platform/android/activity/XBMCApp.h b/xbmc/platform/android/activity/XBMCApp.h
+index 40adb4b..8c774c9 100644
+--- a/xbmc/platform/android/activity/XBMCApp.h
++++ b/xbmc/platform/android/activity/XBMCApp.h
+@@ -242,6 +242,14 @@ private:
+ 
+   CXBMCApp(ANativeActivity* nativeActivity, IInputHandler& inputhandler);
+ 
++  /*!
++   * \brief Passes an announcement to the engine host as a JSON-RPC notification (engine mode).
++   */
++  static void ForwardAnnouncement(ANNOUNCEMENT::AnnouncementFlag flag,
++                                  const std::string& sender,
++                                  const std::string& message,
++                                  const CVariant& data);
++
+   jni::CJNIXBMCAudioManagerOnAudioFocusChangeListener m_audioFocusListener;
+   jni::CJNIXBMCDisplayManagerDisplayListener m_displayListener;
+   std::unique_ptr<jni::CJNIXBMCMainView> m_mainView;

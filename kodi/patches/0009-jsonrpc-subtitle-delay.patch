@@ -1,0 +1,161 @@
+JSON-RPC: subtitle delay of the current playback.
+
+Player.GetSubtitleDelay and Player.SetSubtitleDelay read and set the subtitle delay like
+Player.GetAudioDelay and Player.SetAudioDelay do for audio: an offset in seconds (positive values
+show subtitles later) within advancedsettings.xml's subtitle delay range (default +/-10 s), or
+"increment"/"decrement" by 0.1 s as the subtitle delay actions do.
+
+diff --git a/xbmc/interfaces/json-rpc/JSONServiceDescription.cpp b/xbmc/interfaces/json-rpc/JSONServiceDescription.cpp
+index 192589e..547a836 100644
+--- a/xbmc/interfaces/json-rpc/JSONServiceDescription.cpp
++++ b/xbmc/interfaces/json-rpc/JSONServiceDescription.cpp
+@@ -61,6 +61,8 @@ JsonRpcMethodMap CJSONServiceDescription::m_methodMaps[] = {
+   { "Player.Stop",                                  CPlayerOperations::Stop },
+   { "Player.GetAudioDelay",                         CPlayerOperations::GetAudioDelay },
+   { "Player.SetAudioDelay",                         CPlayerOperations::SetAudioDelay },
++  { "Player.GetSubtitleDelay",                      CPlayerOperations::GetSubtitleDelay },
++  { "Player.SetSubtitleDelay",                      CPlayerOperations::SetSubtitleDelay },
+   { "Player.SetSpeed",                              CPlayerOperations::SetSpeed },
+   { "Player.SetTempo",                              CPlayerOperations::SetTempo },
+   { "Player.Seek",                                  CPlayerOperations::Seek },
+diff --git a/xbmc/interfaces/json-rpc/PlayerOperations.cpp b/xbmc/interfaces/json-rpc/PlayerOperations.cpp
+index 826a12d..2d3448a 100644
+--- a/xbmc/interfaces/json-rpc/PlayerOperations.cpp
++++ b/xbmc/interfaces/json-rpc/PlayerOperations.cpp
+@@ -574,6 +574,63 @@ JSONRPC_STATUS CPlayerOperations::SetAudioDelay(const std::string& method,
+   }
+ }
+ 
++JSONRPC_STATUS CPlayerOperations::GetSubtitleDelay(const std::string& method,
++                                                   ITransportLayer* transport,
++                                                   IClient* client,
++                                                   const CVariant& parameterObject,
++                                                   CVariant& result)
++{
++  auto& components = CServiceBroker::GetAppComponents();
++  const auto appPlayer = components.GetComponent<CApplicationPlayer>();
++  result["offset"] = appPlayer->GetVideoSettings().m_SubtitleDelay;
++  return OK;
++}
++
++JSONRPC_STATUS CPlayerOperations::SetSubtitleDelay(const std::string& method,
++                                                   ITransportLayer* transport,
++                                                   IClient* client,
++                                                   const CVariant& parameterObject,
++                                                   CVariant& result)
++{
++  switch (GetPlayer(parameterObject["playerid"]))
++  {
++    case Video:
++    {
++      auto& components = CServiceBroker::GetAppComponents();
++      const auto appPlayer = components.GetComponent<CApplicationPlayer>();
++      const float range =
++          CServiceBroker::GetSettingsComponent()->GetAdvancedSettings()->m_videoSubsDelayRange;
++
++      const CVariant& value = parameterObject["offset"];
++      float offset;
++      if (value.isString())
++      {
++        // The step of the subtitle delay actions.
++        offset = appPlayer->GetVideoSettings().m_SubtitleDelay;
++        offset += value.asString() == "increment" ? 0.1f : -0.1f;
++      }
++      else if (value.isDouble() || value.isInteger() || value.isUnsignedInteger())
++        offset = value.asFloat();
++      else
++        return InvalidParams;
++
++      if (offset > range)
++        offset = range;
++      else if (offset < -range)
++        offset = -range;
++      appPlayer->SetSubTitleDelay(offset);
++
++      result["offset"] = appPlayer->GetVideoSettings().m_SubtitleDelay;
++      return OK;
++    }
++    case Audio:
++    case Picture:
++    case None:
++    default:
++      return FailedToExecute;
++  }
++}
++
+ JSONRPC_STATUS CPlayerOperations::SetSpeed(const std::string &method, ITransportLayer *transport, IClient *client, const CVariant &parameterObject, CVariant &result)
+ {
+   switch (GetPlayer(parameterObject["playerid"]))
+diff --git a/xbmc/interfaces/json-rpc/PlayerOperations.h b/xbmc/interfaces/json-rpc/PlayerOperations.h
+index 937bb42..7391ed1 100644
+--- a/xbmc/interfaces/json-rpc/PlayerOperations.h
++++ b/xbmc/interfaces/json-rpc/PlayerOperations.h
+@@ -61,6 +61,16 @@ namespace JSONRPC
+                                         IClient* client,
+                                         const CVariant& parameterObject,
+                                         CVariant& result);
++    static JSONRPC_STATUS GetSubtitleDelay(const std::string& method,
++                                           ITransportLayer* transport,
++                                           IClient* client,
++                                           const CVariant& parameterObject,
++                                           CVariant& result);
++    static JSONRPC_STATUS SetSubtitleDelay(const std::string& method,
++                                           ITransportLayer* transport,
++                                           IClient* client,
++                                           const CVariant& parameterObject,
++                                           CVariant& result);
+     static JSONRPC_STATUS SetSpeed(const std::string &method, ITransportLayer *transport, IClient *client, const CVariant &parameterObject, CVariant &result);
+     static JSONRPC_STATUS SetTempo(const std::string& method,
+                                    ITransportLayer* transport,
+diff --git a/xbmc/interfaces/json-rpc/schema/methods.json b/xbmc/interfaces/json-rpc/schema/methods.json
+index 122898d..b99cd7e 100644
+--- a/xbmc/interfaces/json-rpc/schema/methods.json
++++ b/xbmc/interfaces/json-rpc/schema/methods.json
+@@ -634,6 +634,47 @@
+       }
+     }
+   },
++  "Player.GetSubtitleDelay": {
++    "type": "method",
++    "description": "Get the subtitle delay for the current playback",
++    "transport": "Response",
++    "permission": "ReadData",
++    "params": [],
++    "returns": {
++      "type": "object",
++      "properties": {
++        "offset": {
++          "type": "number",
++          "description": "The offset value used in the current playback.",
++          "required": true
++        }
++      }
++    }
++  },
++  "Player.SetSubtitleDelay": {
++    "type": "method",
++    "description": "Set the subtitle delay for the current playback",
++    "transport": "Response",
++    "permission": "ControlPlayback",
++    "params": [
++      { "name": "playerid", "$ref": "Player.Id", "required": true },
++      { "name": "offset", "type": [
++          { "type": "number", "description": "Seconds; positive values show subtitles later. In a range of +/-10 (the default range can be overriden by advancedsettings.xml).", "required": true },
++          { "$ref": "Global.IncrementDecrement", "required": true }
++        ], "required": true
++      }
++    ],
++    "returns": {
++      "type": "object",
++      "properties": {
++        "offset": {
++          "type": "number",
++          "description": "The offset value used in the current playback.",
++          "required": true
++        }
++      }
++    }
++  },
+   "Player.SetSpeed": {
+     "type": "method",
+     "description": "Set the speed of the current playback",

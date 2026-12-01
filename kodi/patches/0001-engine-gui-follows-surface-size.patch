@@ -1,6 +1,6 @@
 Headless engine mode: the GUI layer follows the size of its Surface.
 
-With KODI_ENGINE_MODE set (by mpvlib-kodi's KodiEngine), Kodi renders into Surfaces owned by
+With KODI_ENGINE_MODE set (by KodiLib's engine service), Kodi renders into Surfaces owned by
 the host application. Kodi normally keeps the GUI resolution of the first window it gets; here
 CAndroidUtils reports the current Surface size and a Surface size change updates the desktop
 resolution, so video and subtitles keep their aspect ratio when the host view is resized
