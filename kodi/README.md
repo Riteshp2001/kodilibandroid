@@ -124,7 +124,7 @@ of them no longer applies:
 
 | Part | Source |
 |---|---|
-| `jni/<abi>/*.so` | `libkodi.so`, binary add-ons and Python modules from a Kodi APK (`arm64-v8a`, `armeabi-v7a`, `x86`; Kodi ships no `x86_64`), and the engine shim `libkodiengine.so`. `libc++_shared.so` is left out: the host app provides a newer, backward-compatible one. |
+| `jni/<abi>/*.so` | `libkodi.so`, binary add-ons and Python modules from a Kodi APK (`arm64-v8a`, `armeabi-v7a`, `x86`; Kodi ships no `x86_64`), and the engine shim `libkodiengine.so`. Kodi's own `libc++_shared.so` is packaged as `libc++_kodi.so` (its SONAME and the `DT_NEEDED` entries of Kodi's libraries are renamed): Kodi's code carries the older NDK's unwinder, and with a newer `libc++_shared.so` any C++ exception in Kodi crashed the engine. Kodi's libraries no longer use the host's `libc++_shared.so`. |
 | `org.xbmc.kodi.*` | Kodi's generated Java glue, the headless replacements and the engine (`org.xbmc.kodi.engine`). |
 | `res/` | Kodi's Android resources, renamed with a `kodi_` prefix so they don't clash with the host's. |
 | `assets/kodi/` | `kodi-assets.zip` (the APK's `assets/` tree plus the headless skin), `LICENSE.md` and `SOURCES.txt` (Kodi version, APK checksums, patches). |
@@ -173,8 +173,9 @@ Optional Gradle properties:
 ### CI and releases
 
 [GitHub Actions](../.github/workflows/kodi.yml) builds and checks the AAR with official APKs on
-pull requests and pushes to `main`. Tag builds and manual runs compile patched Kodi APKs for all
-three ABIs and verify that the expected patch markers are present in each `libkodi.so`.
+pull requests and pushes to `main`, including that every ABI packages `libc++_kodi.so` and no
+`libc++_shared.so`. Tag builds and manual runs compile patched Kodi APKs for all three ABIs and
+verify that the expected patch markers are present in each `libkodi.so`.
 
 To publish a prerelease, bump `aar.version` in [`kodi.properties`](kodi.properties), then push
 `kodi-v<aar.version>` or run the workflow manually with `publish` enabled. The release includes

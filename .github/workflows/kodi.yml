@@ -265,8 +265,13 @@ jobs:
           cp kodi/build/outputs/aar/kodi-release.aar "$aar"
           lib="$RUNNER_TEMP/libkodi.so"
           for abi in arm64-v8a armeabi-v7a x86; do
+            # Kodi keeps its own C++ runtime as libc++_kodi.so; libc++_shared.so is the host's.
             unzip -l "$aar" "jni/${abi}/libkodi.so" > /dev/null
             unzip -l "$aar" "jni/${abi}/libkodiengine.so" > /dev/null
+            unzip -l "$aar" "jni/${abi}/libc++_kodi.so" > /dev/null
+            if unzip -l "$aar" "jni/${abi}/libc++_shared.so" > /dev/null 2>&1; then
+              echo "jni/${abi}/libc++_shared.so must not be packaged (the host provides it)"; exit 1
+            fi
             if [[ "$KODI_FROM_SOURCE" == "true" ]]; then
               unzip -p "$aar" "jni/${abi}/libkodi.so" > "$lib"
               for marker in KODI_ENGINE_MODE Player.GetVideoSettings Player.GetChapters; do

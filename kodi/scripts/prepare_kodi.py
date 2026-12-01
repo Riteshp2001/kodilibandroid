@@ -8,8 +8,9 @@ Outputs (all under --out, regenerated from scratch on every run):
             in ENGINE_GLUE are not generated: the module's headless versions replace them.
   res/      Kodi's Android resources, renamed with a "kodi_" prefix so they cannot collide
             with (or be overridden by) resources of the host application.
-  jniLibs/  lib/<abi>/*.so from the official APKs, without libc++_shared.so (the host
-            application ships a newer, backward-compatible one).
+  jniLibs/  lib/<abi>/*.so from the official APKs. Kodi's libc++_shared.so is renamed to
+            libc++_kodi.so (SONAME and the DT_NEEDED entries of Kodi's libraries), so Kodi keeps
+            the C++ runtime it was built against while the host keeps its own libc++_shared.so.
   assets/   kodi/kodi-assets.zip: the APK's assets/ tree as one archive, extracted by the engine
             on first run into <cacheDir>/apk/assets (KODI_HOME), plus license/provenance files.
             The headless skin (kodi/headless/) is added to it as a system add-on.
@@ -20,6 +21,7 @@ import hashlib
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -389,8 +391,132 @@ def prefix_resources(out_res, java_files, out_java):
 # Native libraries and assets
 # --------------------------------------------------------------------------------------------
 
+# Kodi is built with an older NDK than the host application. Its objects link that NDK's libgcc
+# unwinder (_Unwind_Resume) statically, while a newer libc++_shared.so uses LLVM libunwind: with
+# the host's runtime, any C++ exception unwinding through Kodi code (even one Kodi catches) crashes
+# the engine. Kodi therefore keeps its own runtime, under a name that cannot collide with the
+# host's libc++_shared.so.
+NDK_CXX_RUNTIME = "libc++_shared.so"
+KODI_CXX_RUNTIME = "libc++_kodi.so"
+
+DT_NEEDED, DT_STRTAB, DT_STRSZ, DT_SONAME = 1, 5, 10, 14
+DYNAMIC_STRING_TAGS = {DT_NEEDED, DT_SONAME, 15, 29, 0x6FFFFEFB, 0x6FFFFEFC, 0x7FFFFFFD, 0x7FFFFFFF}
+SHT_STRTAB, SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERDEF, SHT_GNU_VERNEED = 3, 6, 11, 0x6FFFFFFD, 0x6FFFFFFE
+
+
+class DynamicStrings:
+    """The .dynstr of a little-endian ELF shared library and every reference into it."""
+
+    def __init__(self, data, name):
+        if data[:4] != b"\x7fELF" or data[4] not in (1, 2) or data[5] != 1:
+            fail(f"{name}: not a little-endian ELF file")
+        self.data, self.name = data, name
+        is64 = data[4] == 2
+        if is64:
+            phoff, shoff = struct.unpack_from("<QQ", data, 0x20)
+            phentsize, phnum, shentsize, shnum = struct.unpack_from("<HHHH", data, 0x36)
+            phdr, shdr, dyn = "<IIQQQQQQ", "<IIQQQQIIQQ", "<qQ"
+        else:
+            phoff, shoff = struct.unpack_from("<II", data, 0x1C)
+            phentsize, phnum, shentsize, shnum = struct.unpack_from("<HHHH", data, 0x2A)
+            phdr, shdr, dyn = "<IIIIIIII", "<IIIIIIIIII", "<iI"
+        loads, dynamic = [], None
+        for i in range(phnum):
+            p = struct.unpack_from(phdr, data, phoff + i * phentsize)
+            # (type, offset, vaddr, filesz) in both layouts
+            p_type, p_offset, p_vaddr, p_filesz = (p[0], p[2], p[3], p[5]) if is64 else p[:3] + (p[4],)
+            if p_type == 1:
+                loads.append((p_vaddr, p_offset, p_filesz))
+            elif p_type == 2:
+                dynamic = (p_offset, p_filesz)
+        if dynamic is None:
+            fail(f"{name}: no dynamic segment")
+        self.entries = []  # (tag, d_val)
+        entsize = struct.calcsize(dyn)
+        for off in range(dynamic[0], dynamic[0] + dynamic[1], entsize):
+            tag, val = struct.unpack_from(dyn, data, off)
+            if tag == 0:
+                break
+            self.entries.append((tag, val))
+        tags = dict(self.entries)
+        if DT_STRTAB not in tags or DT_STRSZ not in tags:
+            fail(f"{name}: no dynamic string table")
+        for vaddr, offset, filesz in loads:
+            if vaddr <= tags[DT_STRTAB] < vaddr + filesz:
+                self.strtab = offset + tags[DT_STRTAB] - vaddr
+                break
+        else:
+            fail(f"{name}: dynamic string table outside the loaded segments")
+        self.strsz = tags[DT_STRSZ]
+        # Every other user of .dynstr, so that a rename never changes a string sharing its bytes.
+        self.refs = [("dynamic", val) for tag, val in self.entries if tag in DYNAMIC_STRING_TAGS]
+        sections = [struct.unpack_from(shdr, data, shoff + i * shentsize) for i in range(shnum)]
+        dynstr = [i for i, s in enumerate(sections) if s[1] == SHT_STRTAB and s[4] == self.strtab]
+        if not dynstr:
+            fail(f"{name}: no section headers for .dynstr; cannot check its users")
+        for s in sections:
+            sh_type, sh_offset, sh_size, sh_link, sh_info, sh_entsize = s[1], s[4], s[5], s[6], s[7], s[9]
+            if sh_link != dynstr[0] or sh_type == SHT_DYNAMIC:
+                continue
+            if sh_type == SHT_DYNSYM:
+                if sh_entsize == 0:
+                    fail(f"{name}: .dynsym has no entry size")
+                self.refs += [("symbol", struct.unpack_from("<I", data, off)[0])
+                              for off in range(sh_offset, sh_offset + sh_size, sh_entsize)]
+            elif sh_type == SHT_GNU_VERNEED:
+                off = sh_offset
+                for _ in range(sh_info):
+                    _, cnt, file_name, aux, nxt = struct.unpack_from("<HHIII", data, off)
+                    self.refs.append(("version", file_name))
+                    a = off + aux
+                    for _ in range(cnt):
+                        _, _, _, vna_name, vna_next = struct.unpack_from("<IHHII", data, a)
+                        self.refs.append(("version", vna_name))
+                        a += vna_next
+                    off += nxt
+            elif sh_type == SHT_GNU_VERDEF:
+                off = sh_offset
+                for _ in range(sh_info):
+                    _, _, _, cnt, _, aux, nxt = struct.unpack_from("<HHHHIII", data, off)
+                    a = off + aux
+                    for _ in range(cnt):
+                        vda_name, vda_next = struct.unpack_from("<II", data, a)
+                        self.refs.append(("version", vda_name))
+                        a += vda_next
+                    off += nxt
+            else:
+                fail(f"{name}: unexpected section type {sh_type:#x} uses .dynstr")
+
+    def string(self, index):
+        start = self.strtab + index
+        return self.data[start:self.data.index(b"\0", start)].decode("utf-8", "replace")
+
+    def values(self, tag):
+        return [self.string(val) for t, val in self.entries if t == tag]
+
+    def rename(self, tag, old, new):
+        """Renames the tag's string old to new in place (new must not be longer)."""
+        old_b, new_b = old.encode(), new.encode()
+        if len(new_b) > len(old_b):
+            fail(f"{self.name}: cannot rename {old} to the longer {new} in place")
+        renamed = 0
+        for t, val in self.entries:
+            if t != tag or self.string(val) != old:
+                continue
+            for kind, ref in self.refs:
+                # Users of the same string are renamed with it (the verdef base name is the
+                # SONAME); a reference into its tail would change silently.
+                if val < ref < val + len(old_b) or (ref == val and kind == "symbol"):
+                    fail(f"{self.name}: {old} shares .dynstr bytes with a {kind} name")
+            start = self.strtab + val
+            self.data[start:start + len(old_b)] = new_b + b"\0" * (len(old_b) - len(new_b))
+            renamed += 1
+        return renamed
+
+
 def extract_libs(abi, apk, out_jni):
     count = 0
+    runtime = None
     with zipfile.ZipFile(apk) as z:
         for info in z.infolist():
             parts = info.filename.split("/")
@@ -398,15 +524,33 @@ def extract_libs(abi, apk, out_jni):
                 continue
             if parts[1] != abi:
                 fail(f"{apk} contains libraries for {parts[1]}, expected only {abi}")
-            if parts[2] == "libc++_shared.so":
-                continue
+            if parts[2] == KODI_CXX_RUNTIME:
+                fail(f"{apk} already contains lib/{abi}/{KODI_CXX_RUNTIME}")
+            data = bytearray(z.read(info))
+            if parts[2] == NDK_CXX_RUNTIME:
+                runtime = DynamicStrings(data, info.filename)
+                if runtime.rename(DT_SONAME, NDK_CXX_RUNTIME, KODI_CXX_RUNTIME) != 1:
+                    fail(f"{info.filename}: unexpected SONAME {runtime.values(DT_SONAME)}")
+                parts[2] = KODI_CXX_RUNTIME
+            else:
+                DynamicStrings(data, info.filename).rename(DT_NEEDED, NDK_CXX_RUNTIME, KODI_CXX_RUNTIME)
             dest = out_jni / abi / parts[2]
             dest.parent.mkdir(parents=True, exist_ok=True)
-            with z.open(info) as src, open(dest, "wb") as out:
-                shutil.copyfileobj(src, out, 1 << 20)
+            dest.write_bytes(data)
             count += 1
+    libs = sorted((out_jni / abi).glob("*.so"))
     if not (out_jni / abi / "libkodi.so").is_file():
         fail(f"{apk} has no lib/{abi}/libkodi.so")
+    users = []
+    for lib in libs:
+        needed = DynamicStrings(bytearray(lib.read_bytes()), lib.name).values(DT_NEEDED)
+        if NDK_CXX_RUNTIME in needed:
+            fail(f"{lib.name} still needs {NDK_CXX_RUNTIME}")
+        if KODI_CXX_RUNTIME in needed:
+            users.append(lib.name)
+    if users and runtime is None:
+        fail(f"{apk} has no lib/{abi}/{NDK_CXX_RUNTIME}, needed by {users}")
+    log(f"{abi}: {KODI_CXX_RUNTIME} (Kodi's {NDK_CXX_RUNTIME}) used by {', '.join(users) or 'nothing'}")
     return count
 
 
