@@ -1,30 +1,34 @@
-name: KodiLibAndroid
+name: KodiLib
 
 on:
   push:
     branches:
       - main
     tags:
-      - "kodi-v*"
+      - "v*"
     paths:
       - "kodi/**"
-      - "*.gradle"
+      - "sample/**"
+      - "*.gradle.kts"
       - "gradle.properties"
       - "gradle/**"
       - "gradlew*"
+      - ".editorconfig"
       - ".github/workflows/kodi.yml"
   pull_request:
     paths:
       - "kodi/**"
-      - "*.gradle"
+      - "sample/**"
+      - "*.gradle.kts"
       - "gradle.properties"
       - "gradle/**"
       - "gradlew*"
+      - ".editorconfig"
       - ".github/workflows/kodi.yml"
   workflow_dispatch:
     inputs:
       publish:
-        description: "Publish the AAR as the kodi-v<aar.version> prerelease"
+        description: "Publish the AAR and the sample app as release v<library.version>"
         type: boolean
         default: false
 
@@ -35,7 +39,7 @@ concurrency:
 jobs:
   native:
     name: Kodi ${{ matrix.abi }} from source
-    if: startsWith(github.ref, 'refs/tags/kodi-v') || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 330
 
@@ -181,7 +185,7 @@ jobs:
           compression-level: 0
 
   aar:
-    name: Build KodiLibAndroid AAR
+    name: Build KodiLib AAR and sample
     needs: native
     if: ${{ !cancelled() && (needs.native.result == 'success' || needs.native.result == 'skipped') }}
     runs-on: ubuntu-24.04
@@ -237,7 +241,7 @@ jobs:
           path: ~/.cache/kodilibandroid
           key: kodi-inputs-${{ hashFiles('kodi/kodi.properties') }}
 
-      - name: Build AAR
+      - name: Lint, test and build
         run: |
           set -euo pipefail
           inputs=()
@@ -246,7 +250,19 @@ jobs:
               inputs+=("-PkodiApk.${abi}=$PWD/kodi-apks/kodiapp-${abi}-release.apk")
             done
           fi
-          ./gradlew :kodi:assembleRelease --stacktrace "${inputs[@]}"
+          ./gradlew ktlintCheck :kodi:testDebugUnitTest :kodi:assembleRelease :sample:assembleRelease \
+            --stacktrace "${inputs[@]}"
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports
+          path: |
+            kodi/build/reports/
+            sample/build/reports/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Save Kodi inputs cache
         if: steps.kodi-inputs.outputs.cache-hit != 'true'
@@ -256,13 +272,22 @@ jobs:
           path: ~/.cache/kodilibandroid
           key: kodi-inputs-${{ hashFiles('kodi/kodi.properties') }}
 
-      - name: Verify and stage AAR
+      - name: Verify and stage AAR and sample
         run: |
           set -euo pipefail
-          version="$(sed -n 's/^aar.version=//p' kodi/kodi.properties)"
-          aar="dist/kodilibandroid-${version}.aar"
+          version="$(sed -n 's/^library.version=//p' kodi/kodi.properties)"
+          aar="dist/kodilib-${version}.aar"
           mkdir -p dist
           cp kodi/build/outputs/aar/kodi-release.aar "$aar"
+          # The Kotlin API, and the Java glue libkodi.so binds to by name.
+          classes="$RUNNER_TEMP/classes.jar"
+          unzip -p "$aar" classes.jar > "$classes"
+          for class in app/gyrolet/kodilib/KodiLib app/gyrolet/kodilib/player/KodiPlayer \
+            app/gyrolet/kodilib/internal/KodiEngineService org/xbmc/kodi/EngineBridge org/xbmc/kodi/Main; do
+            unzip -l "$classes" "${class}.class" > /dev/null ||
+              { echo "${class} is missing from the AAR"; exit 1; }
+          done
+          rm -f "$classes"
           lib="$RUNNER_TEMP/libkodi.so"
           for abi in arm64-v8a armeabi-v7a x86; do
             # Kodi keeps its own C++ runtime as libc++_kodi.so; libc++_shared.so is the host's.
@@ -274,7 +299,8 @@ jobs:
             fi
             if [[ "$KODI_FROM_SOURCE" == "true" ]]; then
               unzip -p "$aar" "jni/${abi}/libkodi.so" > "$lib"
-              for marker in KODI_ENGINE_MODE Player.GetVideoSettings Player.GetChapters; do
+              for marker in KODI_ENGINE_MODE Player.GetVideoSettings Player.GetChapters \
+                Player.SetSubtitleDelay EngineBridge; do
                 grep -aq "$marker" "$lib" ||
                   { echo "jni/${abi}/libkodi.so lacks ${marker}: not built with kodi/patches"; exit 1; }
               done
@@ -283,21 +309,28 @@ jobs:
           rm -f "$lib"
           unzip -l "$aar" assets/kodi/kodi-assets.zip > /dev/null
           unzip -p "$aar" assets/kodi/SOURCES.txt > dist/SOURCES.txt
-          (cd dist && sha256sum "kodilibandroid-${version}.aar" > "kodilibandroid-${version}.aar.sha256")
-          cat dist/SOURCES.txt dist/*.sha256
+          for abi in arm64-v8a armeabi-v7a x86; do
+            apk="sample/build/outputs/apk/release/sample-${abi}-release.apk"
+            unzip -l "$apk" "lib/${abi}/libkodi.so" > /dev/null ||
+              { echo "${apk} lacks lib/${abi}/libkodi.so"; exit 1; }
+            cp "$apk" "dist/kodilib-sample-${version}-${abi}.apk"
+          done
+          (cd dist && sha256sum ./*.aar ./*.apk | sed 's# \./# #' > SHA256SUMS)
+          cat dist/SOURCES.txt dist/SHA256SUMS
           echo "VERSION_NAME=${version}" >> "$GITHUB_ENV"
 
-      - name: Upload AAR artifact
+      - name: Upload AAR and sample artifact
         if: needs.native.result == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: kodilibandroid-${{ env.VERSION_NAME }}
+          name: kodilib-${{ env.VERSION_NAME }}
           path: dist/
           if-no-files-found: error
+          compression-level: 0
 
   release:
-    name: Publish KodiLibAndroid prerelease
-    if: startsWith(github.ref, 'refs/tags/kodi-v') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    name: Publish KodiLib release
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish)
     needs: aar
     runs-on: ubuntu-24.04
 
@@ -313,36 +346,41 @@ jobs:
       - name: Resolve version
         run: |
           set -euo pipefail
-          version="$(sed -n 's/^aar.version=//p' kodi/kodi.properties)"
-          tag="kodi-v${version}"
+          version="$(sed -n 's/^library.version=//p' kodi/kodi.properties)"
+          tag="v${version}"
           source_sha="$(git rev-parse HEAD)"
           if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "$tag" ]]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match aar.version ${version} (expected ${tag})."
+            echo "Tag ${GITHUB_REF_NAME} does not match library.version ${version} (expected ${tag})."
             exit 1
           fi
           if tag_sha="$(git rev-parse --verify "refs/tags/${tag}^{commit}" 2>/dev/null)" &&
             [[ "$tag_sha" != "$source_sha" ]]; then
-            echo "Tag ${tag} already refers to ${tag_sha}; bump aar.version before publishing."
+            echo "Tag ${tag} already refers to ${tag_sha}; bump library.version before publishing."
             exit 1
           fi
           echo "VERSION_NAME=${version}" >> "$GITHUB_ENV"
           echo "SOURCE_SHA=${source_sha}" >> "$GITHUB_ENV"
           echo "KODI_TAG=$(sed -n 's/^kodi.tag=//p' kodi/kodi.properties)" >> "$GITHUB_ENV"
 
-      - name: Download AAR
+      - name: Download AAR and sample
         uses: actions/download-artifact@v8
         with:
-          name: kodilibandroid-${{ env.VERSION_NAME }}
+          name: kodilib-${{ env.VERSION_NAME }}
           path: dist
 
       - name: Write release notes
         run: |
           set -euo pipefail
           {
-            echo "# KodiLibAndroid ${VERSION_NAME}"
+            echo "# KodiLib ${VERSION_NAME}"
             echo ""
-            echo "Embed Kodi's playback engine in an Android app without Kodi's interface."
-            echo "See the [installation guide](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${SOURCE_SHA}/README.md)."
+            echo "Kodi's playback engine as an Android library with a Kotlin API: Kodi plays in your app's"
+            echo "views, headless, and every one of its JSON-RPC methods and notifications is yours."
+            echo "See the [README](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${SOURCE_SHA}/README.md)"
+            echo "for the setup and the API, and the [changelog](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${SOURCE_SHA}/CHANGELOG.md)."
+            echo ""
+            echo "- \`kodilib-${VERSION_NAME}.aar\`: the library (arm64-v8a, armeabi-v7a, x86)"
+            echo "- \`kodilib-sample-${VERSION_NAME}-<abi>.apk\`: the sample player (most phones and TVs: arm64-v8a)"
             echo ""
             echo "Kodi ${KODI_TAG} is built from source with the patches in kodi/patches for"
             echo "\`arm64-v8a\`, \`armeabi-v7a\` and \`x86\` (KodiLibAndroid commit ${SOURCE_SHA})."
@@ -352,16 +390,16 @@ jobs:
             echo ""
             echo '```text'
             cat dist/SOURCES.txt
-            cat dist/*.sha256
+            cat dist/SHA256SUMS
             echo '```'
           } > dist/release-notes.md
 
-      - name: Publish prerelease
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="kodi-v${VERSION_NAME}"
-          files=(dist/*.aar dist/*.sha256 dist/SOURCES.txt)
-          gh release create "$tag" "${files[@]}" --target "$SOURCE_SHA" --prerelease \
-            --title "KodiLibAndroid ${VERSION_NAME}" --notes-file dist/release-notes.md
+          tag="v${VERSION_NAME}"
+          files=(dist/*.aar dist/*.apk dist/SHA256SUMS dist/SOURCES.txt)
+          gh release create "$tag" "${files[@]}" --target "$SOURCE_SHA" --latest \
+            --title "KodiLib ${VERSION_NAME}" --notes-file dist/release-notes.md
