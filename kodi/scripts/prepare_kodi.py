@@ -110,7 +110,7 @@ def ensure_kodi_source(props, cache, override):
         return root
     tag = props["kodi.tag"]
     root = cache / f"xbmc-{tag}"
-    marker = root / ".mpvlib-kodi-complete"
+    marker = root / ".kodilib-source-complete"
     if marker.is_file():
         return root
     if root.exists():
@@ -145,7 +145,7 @@ def flexible(old):
 # native methods must stay identical to the templates', which libkodi.so registers.
 ENGINE_GLUE = ["Main.java", "XBMCMainView.java", "XBMCVideoView.java", "XBMCMediaSession.java"]
 
-HEADLESS_SKIN = "skin.mpvlib.headless"
+HEADLESS_SKIN = "skin.kodilib.headless"
 
 # Optional system add-ons the engine leaves out. service.xbmc.versioncheck starts Python and asks
 # Kodi's servers for a newer version a few seconds after every start, in the middle of playback.
@@ -627,8 +627,7 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--properties", type=Path, default=here / "kodi.properties")
-    cache_dir = os.environ.get("KODILIBANDROID_CACHE") or os.environ.get(
-        "MPVLIB_KODI_CACHE", Path.home() / ".cache/kodilibandroid")
+    cache_dir = os.environ.get("KODILIBANDROID_CACHE", Path.home() / ".cache/kodilibandroid")
     parser.add_argument("--cache", type=Path, default=Path(cache_dir))
     parser.add_argument("--kodi-source", help="existing Kodi source tree (default: sparse clone)")
     parser.add_argument("--abis", help="comma-separated subset of apk.abis")
@@ -690,7 +689,7 @@ def main():
         f"Assets taken from the {asset_abi} package; binary add-on <platform> tags set to android.",
         "Java glue generated from tools/android/packaging/xbmc/src with package org.xbmc.kodi;",
         "patches: see kodi/scripts/prepare_kodi.py (JAVA_PATCHES); Main, XBMCMainView,",
-        "XBMCVideoView and XBMCMediaSession replaced by headless versions; skin.mpvlib.headless added;",
+        "XBMCVideoView and XBMCMediaSession replaced by headless versions; " + HEADLESS_SKIN + " added;",
         "left out: " + ", ".join(EXCLUDED_ADDONS) + ".",
         "Wrapper and patches: https://github.com/Riteshp2001/kodilibandroid",
         f"Source code: https://github.com/xbmc/xbmc/tree/{props['kodi.tag']}",

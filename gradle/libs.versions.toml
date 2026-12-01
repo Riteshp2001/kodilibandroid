@@ -1,0 +1,27 @@
+[versions]
+agp = "9.5.1"
+kotlin = "2.4.21"
+coroutines = "1.11.0"
+ktlint = "14.2.0"
+# Kodi's Java glue (Android TV channels and search) needs these; consumers declare them too,
+# because an AAR from GitHub Releases carries no dependency metadata.
+androidxTvprovider = "1.1.0"
+gson = "2.11.0"
+junit = "4.13.2"
+# org.json for JVM unit tests (Android's implementation is only available on a device).
+orgJson = "20250517"
+
+[libraries]
+kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+androidx-tvprovider = { module = "androidx.tvprovider:tvprovider", version.ref = "androidxTvprovider" }
+gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
+junit = { module = "junit:junit", version.ref = "junit" }
+org-json = { module = "org.json:json", version.ref = "orgJson" }
+
+[plugins]
+android-library = { id = "com.android.library", version.ref = "agp" }
+android-application = { id = "com.android.application", version.ref = "agp" }
+# AGP 9 compiles Kotlin itself; declaring the plugin only selects the Kotlin compiler version.
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+ktlint = { id = "org.jlleitschuh.gradle.ktlint", version.ref = "ktlint" }

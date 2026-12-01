@@ -102,14 +102,15 @@ static void* finish_reader(void* unused)
   return NULL;
 }
 
-JNIEXPORT jboolean JNICALL Java_org_xbmc_kodi_engine_KodiNative_nativeCreate(JNIEnv* env,
-                                                                             jclass clazz,
-                                                                             jobject host,
-                                                                             jobject assets,
-                                                                             jstring internalPath,
-                                                                             jstring externalPath,
-                                                                             jstring obbPath,
-                                                                             jint sdkVersion)
+JNIEXPORT jboolean JNICALL Java_app_gyrolet_kodilib_internal_KodiNative_nativeCreate(
+    JNIEnv* env,
+    jclass clazz,
+    jobject host,
+    jobject assets,
+    jstring internalPath,
+    jstring externalPath,
+    jstring obbPath,
+    jint sdkVersion)
 {
   pthread_mutex_lock(&s_lock);
   if (s_engine != NULL)
@@ -180,10 +181,11 @@ JNIEXPORT jboolean JNICALL Java_org_xbmc_kodi_engine_KodiNative_nativeCreate(JNI
   return JNI_TRUE;
 }
 
-JNIEXPORT void JNICALL Java_org_xbmc_kodi_engine_KodiNative_nativeLifecycle(JNIEnv* env,
-                                                                           jclass clazz,
-                                                                           jint event,
-                                                                           jint arg)
+JNIEXPORT void JNICALL Java_app_gyrolet_kodilib_internal_KodiNative_nativeLifecycle(
+    JNIEnv* env,
+    jclass clazz,
+    jint event,
+    jint arg)
 {
   (void)env;
   (void)clazz;
@@ -237,9 +239,10 @@ JNIEXPORT void JNICALL Java_org_xbmc_kodi_engine_KodiNative_nativeLifecycle(JNIE
 }
 
 /** Default buffer size of a Surface packed as (width << 32 | height), or 0 when unknown. */
-JNIEXPORT jlong JNICALL Java_org_xbmc_kodi_engine_KodiNative_nativeSurfaceSize(JNIEnv* env,
-                                                                              jclass clazz,
-                                                                              jobject surface)
+JNIEXPORT jlong JNICALL Java_app_gyrolet_kodilib_internal_KodiNative_nativeSurfaceSize(
+    JNIEnv* env,
+    jclass clazz,
+    jobject surface)
 {
   (void)clazz;
   if (surface == NULL)

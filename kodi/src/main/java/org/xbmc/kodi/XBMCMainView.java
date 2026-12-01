@@ -3,8 +3,6 @@ package org.xbmc.kodi;
 import android.graphics.PixelFormat;
 import android.util.Log;
 
-import org.xbmc.kodi.engine.SurfaceHolderAdapter;
-
 /**
  * Kodi's GUI/GL layer, replacing the SurfaceView of the same name.
  *

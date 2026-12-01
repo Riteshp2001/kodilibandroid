@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Headless Kodi engine. Kodi runs in the host application's ":kodi" process, inside
-  KodiEngineService, because libkodi.so owns its process: it keeps global state and calls exit(0)
-  when it quits. Kodi shows no user interface; the host drives playback through KodiLib.
+  KodiLib: Kodi runs in the host application's ":kodi" process, inside KodiEngineService, because
+  libkodi.so owns its process (it keeps global state and calls exit(0) when it quits). Kodi shows
+  no user interface; the application drives it through app.gyrolet.kodilib.KodiLib.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -12,7 +12,7 @@
 
     <application>
         <service
-            android:name="org.xbmc.kodi.engine.KodiEngineService"
+            android:name="app.gyrolet.kodilib.internal.KodiEngineService"
             android:exported="false"
             android:process=":kodi" />
     </application>

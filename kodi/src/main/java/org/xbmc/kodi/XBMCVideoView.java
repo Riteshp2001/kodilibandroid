@@ -4,8 +4,6 @@ import android.graphics.PixelFormat;
 import android.util.Log;
 import android.view.Surface;
 
-import org.xbmc.kodi.engine.SurfaceHolderAdapter;
-
 /**
  * Kodi's MediaCodec output surface, replacing the SurfaceView of the same name.
  *

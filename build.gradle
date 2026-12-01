@@ -1,8 +1,0 @@
-plugins {
-    id 'com.android.library' version '9.5.1' apply false
-}
-
-tasks.named('wrapper') {
-    gradleVersion = '9.9.2'
-    distributionType = Wrapper.DistributionType.BIN
-}
