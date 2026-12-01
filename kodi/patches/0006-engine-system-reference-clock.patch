@@ -1,0 +1,28 @@
+Headless engine mode: the playback clock follows the system clock, not the display.
+
+With "sync playback to display" (videoplayer.usedisplayasclock, which Kodi's tempo needs), Kodi
+counts vblanks of its window at the refresh rate it detected when the clock started. A headless
+engine renders into Surfaces of the host application, whose window owns the display mode: the
+refresh rate changes under Kodi (content frame rate requests, variable refresh rate, touch
+boost), and vblanks counted at a stale rate made the clock run fast or slow. Audio, resampled to
+follow it, kept drifting out of sync and was padded, cut or muted until it resynced. With
+KODI_ENGINE_MODE set there is no video sync, so the reference clock is the system clock.
+
+diff --git a/xbmc/windowing/android/WinSystemAndroidGLESContext.cpp b/xbmc/windowing/android/WinSystemAndroidGLESContext.cpp
+index a4cb02d..17a21dc 100644
+--- a/xbmc/windowing/android/WinSystemAndroidGLESContext.cpp
++++ b/xbmc/windowing/android/WinSystemAndroidGLESContext.cpp
+@@ -171,6 +171,13 @@ EGLConfig  CWinSystemAndroidGLESContext::GetEGLConfig() const
+ 
+ std::unique_ptr<CVideoSync> CWinSystemAndroidGLESContext::GetVideoSync(CVideoReferenceClock* clock)
+ {
++  // A headless engine renders into Surfaces of the host application, whose window owns the display
++  // mode: the refresh rate changes under Kodi (content frame rate requests, variable refresh rate,
++  // touch boost), and vblanks counted at a stale rate make the playback clock run fast or slow.
++  // Without a video sync, the reference clock follows the system clock.
++  if (CXBMCApp::IsEngineMode())
++    return nullptr;
++
+   std::unique_ptr<CVideoSync> pVSync(new CVideoSyncAndroid(clock));
+   return pVSync;
+ }

@@ -1,0 +1,169 @@
+Audio at playback tempos: no stalls, no 89 s timestamp jumps, room to catch up, no seek back to 1x.
+
+- A tempo filter drained before it got any input never reached its end: the sync controller
+  changed the tempo again right after the filter was re-created, the drain waited forever, the
+  stream stopped taking audio ("AddPacketsRenderer - timeout adding data to renderer") and
+  playback went on silently, ever further from the audio clock. Such a drain ends at once now.
+- ActiveAE's tempo filter pool computed output timestamps as
+  "bufferedSamples * 1000 / m_format.m_sampleRate" with an unsigned sample rate. While the filter
+  drains for a tempo change its buffered sample count goes slightly negative, which wrapped around
+  to about 89 seconds (at 48 kHz): every tempo adjustment of the sync controller produced
+  "large audio sync error: -89xxx" and the controller then raced the audio to catch up with a
+  lag that didn't exist. The arithmetic is signed now, and the pool's last sample pts starts at 0
+  instead of being uninitialized.
+- The tempo filter was limited to 2.0, so at playback tempos near the advanced setting maxtempo
+  (up to 2.1) the audio could not run faster than the clock to make up a lag, and above 2.0 it
+  fell behind for good. It may now go 30% above maxtempo (FFmpeg's atempo takes up to 100); with
+  Kodi's default maxtempo of 1.55 the limit stays 2.0.
+- A new clock speed is followed at once. The resample ratio only changed with the next average
+  error, up to three error intervals (3 s) after a speed change, and the audio drifted from the
+  clock by the speed difference until then.
+- Returning to normal speed seeks to the current position, because after fast forward or rewind
+  the clock is not in sync with the decoders. After a tempo, which played audio and kept video in
+  sync, that seek only flushed the players and resynced the audio; it is left out now.
+
+These are fixes to Kodi itself and don't depend on KODI_ENGINE_MODE.
+
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+index 9e65aa0..51dced5 100644
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+@@ -2385,6 +2385,13 @@ CSampleBuffer* CActiveAE::SyncStream(CActiveAEStream *stream)
+     CLog::Log(LOGDEBUG,"ActiveAE - start sync of audio stream");
+   }
+ 
++  // A new clock speed (playback tempo) is followed at once. Otherwise the resample ratio only
++  // changes with the next average error, up to three error intervals later, and the audio drifts
++  // from the clock by the difference of the speeds until then.
++  if (stream->m_resampleMode && stream->m_syncState == CAESyncInfo::AESyncState::SYNC_INSYNC &&
++      fabs(stream->m_pClock->GetClockSpeed() - stream->m_clockSpeed) > 0.01)
++    stream->m_processingBuffers->SetRR(stream->CalcResampleRatio(0.0), m_settings.atempoThreshold);
++
+   double error;
+   double threshold = 100;
+   if (stream->m_resampleMode)
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEBuffer.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEBuffer.cpp
+index 8e4d957..7a7e9d3 100644
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEBuffer.cpp
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEBuffer.cpp
+@@ -10,13 +10,27 @@
+ 
+ #include "ActiveAE.h"
+ #include "ActiveAEFilter.h"
++#include "ServiceBroker.h"
+ #include "cores/AudioEngine/AEResampleFactory.h"
+ #include "cores/AudioEngine/Utils/AEUtil.h"
++#include "settings/AdvancedSettings.h"
++#include "settings/SettingsComponent.h"
+ 
++#include <algorithm>
+ #include <memory>
+ 
+ using namespace ActiveAE;
+ 
++namespace
++{
++// Signed: a tempo filter's buffered sample count goes slightly negative while it drains, and
++// divided by the unsigned sample rate it wrapped around to tens of seconds (89 s at 48 kHz).
++int64_t SamplesToMs(int64_t samples, unsigned int sampleRate)
++{
++  return samples * 1000 / static_cast<int64_t>(sampleRate);
++}
++} // namespace
++
+ CSoundPacket::CSoundPacket(const SampleConfig& conf, int samples) : config(conf)
+ {
+   data = CActiveAE::AllocSoundSample(config, samples, bytes_per_sample, planes, linesize);
+@@ -306,7 +320,7 @@ bool CActiveAEBufferPoolResample::ResampleBuffers(int64_t timestamp)
+       // calculate pts for last sample in m_procSample
+       int bufferedSamples = m_resampler->GetBufferedSamples();
+       m_procSample->pkt_start_offset = m_procSample->pkt->nb_samples;
+-      m_procSample->timestamp = m_lastSamplePts - bufferedSamples * 1000 / m_format.m_sampleRate;
++      m_procSample->timestamp = m_lastSamplePts - SamplesToMs(bufferedSamples, m_format.m_sampleRate);
+ 
+       if ((m_drain || m_changeResampler) && m_empty)
+       {
+@@ -562,13 +576,13 @@ bool CActiveAEBufferPoolAtempo::ProcessBuffers()
+           in->pkt_start_offset = 0;
+ 
+         // pts of last sample we added to the buffer
+-        m_lastSamplePts += (in->pkt->nb_samples-in->pkt_start_offset) * 1000 / m_format.m_sampleRate;
++        m_lastSamplePts += SamplesToMs(in->pkt->nb_samples - in->pkt_start_offset, m_format.m_sampleRate);
+       }
+ 
+       // calculate pts for last sample in m_procSample
+       int bufferedSamples = m_pTempoFilter->GetBufferedSamples();
+       m_procSample->pkt_start_offset = m_procSample->pkt->nb_samples;
+-      m_procSample->timestamp = m_lastSamplePts - bufferedSamples * 1000 / m_format.m_sampleRate;
++      m_procSample->timestamp = m_lastSamplePts - SamplesToMs(bufferedSamples, m_format.m_sampleRate);
+ 
+       if ((m_drain || m_changeFilter) && m_empty)
+       {
+@@ -664,8 +678,16 @@ float CActiveAEBufferPoolAtempo::GetDelay()
+ 
+ void CActiveAEBufferPoolAtempo::SetTempo(float tempo)
+ {
+-  if (tempo > 2.0f)
+-    tempo = 2.0;
++  // The playback tempo goes up to the advanced setting maxtempo (2.1 at most). Sync corrections
++  // need room above it: at the limit the audio could never catch up with the clock. FFmpeg's
++  // atempo filter takes 0.5 to 100.
++  float maxTempo = 2.0f;
++  const auto settings = CServiceBroker::GetSettingsComponent();
++  if (settings && settings->GetAdvancedSettings())
++    maxTempo = std::max(maxTempo, settings->GetAdvancedSettings()->m_maxTempo * 1.3f);
++
++  if (tempo > maxTempo)
++    tempo = maxTempo;
+   else if (tempo < 0.5f)
+     tempo = 0.5;
+ 
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEBuffer.h b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEBuffer.h
+index 70e51bb..ea43321 100644
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEBuffer.h
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEBuffer.h
+@@ -140,7 +140,7 @@ protected:
+   bool m_drain;
+   bool m_changeFilter;
+   float m_tempo;
+-  int64_t m_lastSamplePts;
++  int64_t m_lastSamplePts = 0;
+   bool m_fillPackets;
+ };
+ 
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEFilter.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEFilter.cpp
+index 9c79d87..985b5df 100644
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEFilter.cpp
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEFilter.cpp
+@@ -247,6 +247,14 @@ int CActiveAEFilter::ProcessFilter(uint8_t **dst_buffer, int dst_samples, uint8_
+   }
+   else if (!m_filterEof && m_needData)
+   {
++    // Drained before any input (the tempo changed again right after the filter was created):
++    // there is nothing to flush, and the sink would never report the end of the stream.
++    if (!m_started)
++    {
++      m_filterEof = true;
++      return 0;
++    }
++
+     result = av_buffersrc_write_frame(m_pFilterCtxIn, nullptr);
+     if (result < 0)
+     {
+diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
+index 5a42065..f62ba65 100644
+--- a/xbmc/cores/VideoPlayer/VideoPlayer.cpp
++++ b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
+@@ -2964,9 +2964,11 @@ void CVideoPlayer::HandleMessages()
+       }
+ 
+       // do a seek after rewind, clock is not in sync with current pts
++      // (not after a tempo: audio played along and kept video in sync)
+       if ((speed == DVD_PLAYSPEED_NORMAL) &&
+           (m_playSpeed != DVD_PLAYSPEED_NORMAL) &&
+-          (m_playSpeed != DVD_PLAYSPEED_PAUSE))
++          (m_playSpeed != DVD_PLAYSPEED_PAUSE) &&
++          !m_processInfo->IsTempoAllowed(static_cast<float>(m_playSpeed) / DVD_PLAYSPEED_NORMAL))
+       {
+         double iTime = m_VideoPlayerVideo->GetCurrentPts();
+         if (iTime == DVD_NOPTS_VALUE)

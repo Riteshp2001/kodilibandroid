@@ -95,7 +95,8 @@ mpv features Kodi doesn't have (filters, shaders, scripts, OSD, key bindings) ar
 ### Native code (`patches/`)
 
 Applied by `scripts/build-kodi-source.sh`. They only change Kodi's behaviour when the engine sets
-`KODI_ENGINE_MODE`, except 0004, whose JSON-RPC additions are also available in Kodi itself.
+`KODI_ENGINE_MODE`, except 0004, whose JSON-RPC additions are also available in Kodi itself, and
+0007, which fixes bugs of Kodi itself.
 
 | Patch | Change |
 |---|---|
@@ -104,6 +105,8 @@ Applied by `scripts/build-kodi-source.sh`. They only change Kodi's behaviour whe
 | `0003-engine-display-capabilities` | Kodi's window is never attached, so it falls back to the default display for HDR capabilities, display modes and the refresh rate. Display mode and refresh-rate changes are left to the host's window. |
 | `0004-engine-jsonrpc-player-extensions` | `Player.GetVideoSettings`, `Player.SetVideoSettings` (picture, view mode, deinterlacing, scaling, tone mapping, volume amplification) and `Player.GetChapters`. `Player.Open` checks that a local file exists without Kodi's directory cache. |
 | `0005-engine-paused-video-redraw` | A paused video drawn in the GUI layer is redrawn twice a second, and at full rate for half a second after a seek or frame step, instead of on every frame. |
+| `0006-engine-system-reference-clock` | Kodi's reference clock follows the system clock instead of counting display vblanks. Kodi reads the refresh rate once, but the host's window changes it (frame-rate hints, adaptive refresh), so the vblank clock drifted and audio kept resyncing (silence, skips, mutes). |
+| `0007-audio-tempo-sync` | Audio at other speeds (`speed`, Kodi's tempo): a tempo filter drained before it got input no longer stalls the audio for good; the filter's timestamps no longer jump by about 89 s (a negative sample count divided by an unsigned sample rate), so the sync controller doesn't race the audio after every adjustment; the filter may run up to 30% above `maxtempo` (limit 2.0 before), so audio catches up at 2x; a new speed is followed at once instead of up to 3 s later; returning to normal speed after a tempo no longer seeks. |
 
 ### Java glue
 
@@ -141,8 +144,9 @@ the tag, and generates `kodi/build/generated/kodi/`. Downloads are cached in
 accepted).
 
 Official APKs lack the patches above, so they are suitable for development builds only: Kodi keeps
-its first GUI resolution, takes audio focus, sees no HDR display, and has no chapter titles or
-`kodi-video/*`. Published AARs package Kodi built from source. On Linux, follow the prerequisites in
+its first GUI resolution, takes audio focus, sees no HDR display, resyncs its audio when the
+display's refresh rate changes, and has no chapter titles or `kodi-video/*`. Published AARs package
+Kodi built from source. On Linux, follow the prerequisites in
 [Kodi's Android build guide](https://github.com/xbmc/xbmc/blob/21.3-Omega/docs/README.Android.md).
 Then build and package the desired ABI, for example:
 
