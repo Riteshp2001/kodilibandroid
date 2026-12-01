@@ -1,0 +1,405 @@
+name: KodiLib
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+    paths:
+      - "kodi/**"
+      - "sample/**"
+      - "*.gradle.kts"
+      - "gradle.properties"
+      - "gradle/**"
+      - "gradlew*"
+      - ".editorconfig"
+      - ".github/workflows/kodi.yml"
+  pull_request:
+    paths:
+      - "kodi/**"
+      - "sample/**"
+      - "*.gradle.kts"
+      - "gradle.properties"
+      - "gradle/**"
+      - "gradlew*"
+      - ".editorconfig"
+      - ".github/workflows/kodi.yml"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the AAR and the sample app as release v<library.version>"
+        type: boolean
+        default: false
+
+concurrency:
+  group: kodi-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Kodi ${{ matrix.abi }} from source
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+
+    permissions:
+      contents: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      # The APK only depends on Kodi's tag, the patches and the build scripts: a build with the same
+      # inputs is reused, so engine-only changes skip the native build.
+      - name: Compute build key
+        id: key
+        run: |
+          set -euo pipefail
+          hash="$( {
+            sed -n -e 's/^kodi\.tag=//p' -e 's/^kodi\.git=//p' kodi/kodi.properties
+            cat kodi/patches/*.patch kodi/scripts/build-kodi-source.sh kodi/scripts/prefetch_kodi_tarballs.py
+          } | sha256sum | cut -c1-20)"
+          echo "key=kodi-apk-${{ matrix.abi }}-${hash}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Kodi APK
+        id: apk
+        uses: actions/cache/restore@v6
+        with:
+          path: kodi-apk
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Free disk space
+        if: steps.apk.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/.ghcup /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/share/swift /usr/local/share/powershell /usr/local/julia* \
+            /opt/microsoft /opt/google/chrome /usr/local/share/chromium
+          # One ABI needs about 10 GB: work on the larger of / and the runner's temporary disk.
+          root_free="$(df --output=avail -B1G / | tail -1 | tr -d ' ')"
+          mnt_free=0
+          if mountpoint -q /mnt; then
+            mnt_free="$(df --output=avail -B1G /mnt | tail -1 | tr -d ' ')"
+          fi
+          work=/mnt/kodi-build
+          if [ "$root_free" -ge "$mnt_free" ]; then
+            work="$HOME/kodi-build"
+          fi
+          sudo mkdir -p "$work"
+          sudo chown "$(id -u):$(id -g)" "$work"
+          echo "KODI_WORK=$work" >> "$GITHUB_ENV"
+          df -h / /mnt || true
+
+      - name: Install build packages
+        if: steps.apk.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          # docs/README.Android.md, section 2.
+          sudo apt-get install -y -q autoconf bison build-essential curl flex gawk git gperf \
+            lib32stdc++6 lib32z1 lib32z1-dev libcurl4-openssl-dev unzip zip zlib1g-dev
+
+      - name: Setup Java 17
+        if: steps.apk.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v6
+        with:
+          java-version: "17"
+          distribution: temurin
+
+      - name: Setup Python 3.12
+        if: steps.apk.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install Android SDK packages
+        if: steps.apk.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          # docs/README.Android.md, section 3.2.
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" "platforms;android-34" "build-tools;33.0.1" "ndk;21.4.7075529" > /dev/null
+
+      - name: Restore depends tarballs
+        if: steps.apk.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.KODI_WORK }}/tarballs
+          key: kodi-tarballs-${{ hashFiles('kodi/kodi.properties') }}
+          restore-keys: kodi-tarballs-
+
+      - name: Build Kodi
+        if: steps.apk.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          # Steps that completed are skipped on the second attempt (a flaky download or parallel make).
+          for attempt in 1 2; do
+            if kodi/scripts/build-kodi-source.sh "${{ matrix.abi }}" "$KODI_WORK" "$(nproc)"; then
+              break
+            fi
+            [ "$attempt" = 2 ] && exit 1
+            echo "::warning::Kodi ${{ matrix.abi }} build failed, retrying"
+          done
+          mkdir -p kodi-apk
+          cp "$KODI_WORK/${{ matrix.abi }}/xbmc/kodiapp-${{ matrix.abi }}-release.apk" kodi-apk/
+          df -h "$KODI_WORK"
+
+      - name: Upload build logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: kodi-logs-${{ matrix.abi }}
+          path: ${{ env.KODI_WORK }}/${{ matrix.abi }}/logs/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Save depends tarballs
+        if: steps.apk.outputs.cache-hit != 'true' && matrix.abi == 'arm64-v8a'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: ${{ env.KODI_WORK }}/tarballs
+          key: kodi-tarballs-${{ hashFiles('kodi/kodi.properties') }}
+
+      - name: Save Kodi APK
+        if: steps.apk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: kodi-apk
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Upload Kodi APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: kodi-apk-${{ matrix.abi }}
+          path: kodi-apk/kodiapp-${{ matrix.abi }}-release.apk
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  aar:
+    name: Build KodiLib AAR and sample
+    needs: native
+    if: ${{ !cancelled() && (needs.native.result == 'success' || needs.native.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+
+    permissions:
+      contents: read
+
+    env:
+      KODI_FROM_SOURCE: ${{ needs.native.result == 'success' }}
+      # Maven Central rate-limits shared runner addresses (HTTP 429); retry with backoff.
+      GRADLE_OPTS: >-
+        -Xmx4G
+        -Dorg.gradle.daemon=false
+        -Dorg.gradle.configureondemand=true
+        -Dorg.gradle.internal.repository.max.retries=8
+        -Dorg.gradle.internal.repository.initial.backoff=2000
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v6
+        with:
+          java-version: "17"
+          distribution: temurin
+          cache: gradle
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install Android SDK for the library
+        run: |
+          set -euo pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "ndk;27.3.13750724" "cmake;3.22.1" > /dev/null
+
+      - name: Download Kodi APKs
+        if: needs.native.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: kodi-apk-*
+          path: kodi-apks
+          merge-multiple: true
+
+      - name: Restore Kodi inputs cache
+        id: kodi-inputs
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/kodilibandroid
+          key: kodi-inputs-${{ hashFiles('kodi/kodi.properties') }}
+
+      - name: Lint, test and build
+        run: |
+          set -euo pipefail
+          inputs=()
+          if [[ "$KODI_FROM_SOURCE" == "true" ]]; then
+            for abi in arm64-v8a armeabi-v7a x86; do
+              inputs+=("-PkodiApk.${abi}=$PWD/kodi-apks/kodiapp-${abi}-release.apk")
+            done
+          fi
+          ./gradlew ktlintCheck :kodi:testDebugUnitTest :kodi:assembleRelease :sample:assembleRelease \
+            --stacktrace "${inputs[@]}"
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports
+          path: |
+            kodi/build/reports/
+            sample/build/reports/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Save Kodi inputs cache
+        if: steps.kodi-inputs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: ~/.cache/kodilibandroid
+          key: kodi-inputs-${{ hashFiles('kodi/kodi.properties') }}
+
+      - name: Verify and stage AAR and sample
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^library.version=//p' kodi/kodi.properties)"
+          aar="dist/kodilib-${version}.aar"
+          mkdir -p dist
+          cp kodi/build/outputs/aar/kodi-release.aar "$aar"
+          # The Kotlin API, and the Java glue libkodi.so binds to by name.
+          classes="$RUNNER_TEMP/classes.jar"
+          unzip -p "$aar" classes.jar > "$classes"
+          for class in app/gyrolet/kodilib/KodiLib app/gyrolet/kodilib/player/KodiPlayer \
+            app/gyrolet/kodilib/internal/KodiEngineService org/xbmc/kodi/EngineBridge org/xbmc/kodi/Main; do
+            unzip -l "$classes" "${class}.class" > /dev/null ||
+              { echo "${class} is missing from the AAR"; exit 1; }
+          done
+          rm -f "$classes"
+          lib="$RUNNER_TEMP/libkodi.so"
+          for abi in arm64-v8a armeabi-v7a x86; do
+            # Kodi keeps its own C++ runtime as libc++_kodi.so; libc++_shared.so is the host's.
+            unzip -l "$aar" "jni/${abi}/libkodi.so" > /dev/null
+            unzip -l "$aar" "jni/${abi}/libkodiengine.so" > /dev/null
+            unzip -l "$aar" "jni/${abi}/libc++_kodi.so" > /dev/null
+            if unzip -l "$aar" "jni/${abi}/libc++_shared.so" > /dev/null 2>&1; then
+              echo "jni/${abi}/libc++_shared.so must not be packaged (the host provides it)"; exit 1
+            fi
+            if [[ "$KODI_FROM_SOURCE" == "true" ]]; then
+              unzip -p "$aar" "jni/${abi}/libkodi.so" > "$lib"
+              for marker in KODI_ENGINE_MODE Player.GetVideoSettings Player.GetChapters \
+                Player.SetSubtitleDelay EngineBridge; do
+                grep -aq "$marker" "$lib" ||
+                  { echo "jni/${abi}/libkodi.so lacks ${marker}: not built with kodi/patches"; exit 1; }
+              done
+            fi
+          done
+          rm -f "$lib"
+          unzip -l "$aar" assets/kodi/kodi-assets.zip > /dev/null
+          unzip -p "$aar" assets/kodi/SOURCES.txt > dist/SOURCES.txt
+          for abi in arm64-v8a armeabi-v7a x86; do
+            apk="sample/build/outputs/apk/release/sample-${abi}-release.apk"
+            unzip -l "$apk" "lib/${abi}/libkodi.so" > /dev/null ||
+              { echo "${apk} lacks lib/${abi}/libkodi.so"; exit 1; }
+            cp "$apk" "dist/kodilib-sample-${version}-${abi}.apk"
+          done
+          (cd dist && sha256sum ./*.aar ./*.apk | sed 's# \./# #' > SHA256SUMS)
+          cat dist/SOURCES.txt dist/SHA256SUMS
+          echo "VERSION_NAME=${version}" >> "$GITHUB_ENV"
+
+      - name: Upload AAR and sample artifact
+        if: needs.native.result == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: kodilib-${{ env.VERSION_NAME }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Publish KodiLib release
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    needs: aar
+    runs-on: ubuntu-24.04
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^library.version=//p' kodi/kodi.properties)"
+          tag="v${version}"
+          source_sha="$(git rev-parse HEAD)"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match library.version ${version} (expected ${tag})."
+            exit 1
+          fi
+          if tag_sha="$(git rev-parse --verify "refs/tags/${tag}^{commit}" 2>/dev/null)" &&
+            [[ "$tag_sha" != "$source_sha" ]]; then
+            echo "Tag ${tag} already refers to ${tag_sha}; bump library.version before publishing."
+            exit 1
+          fi
+          echo "VERSION_NAME=${version}" >> "$GITHUB_ENV"
+          echo "SOURCE_SHA=${source_sha}" >> "$GITHUB_ENV"
+          echo "KODI_TAG=$(sed -n 's/^kodi.tag=//p' kodi/kodi.properties)" >> "$GITHUB_ENV"
+
+      - name: Download AAR and sample
+        uses: actions/download-artifact@v8
+        with:
+          name: kodilib-${{ env.VERSION_NAME }}
+          path: dist
+
+      - name: Write release notes
+        run: |
+          set -euo pipefail
+          {
+            echo "# KodiLib ${VERSION_NAME}"
+            echo ""
+            echo "Kodi's playback engine as an Android library with a Kotlin API: Kodi plays in your app's"
+            echo "views, headless, and every one of its JSON-RPC methods and notifications is yours."
+            echo "See the [README](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${SOURCE_SHA}/README.md)"
+            echo "for the setup and the API, and the [changelog](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${SOURCE_SHA}/CHANGELOG.md)."
+            echo ""
+            echo "- \`kodilib-${VERSION_NAME}.aar\`: the library (arm64-v8a, armeabi-v7a, x86)"
+            echo "- \`kodilib-sample-${VERSION_NAME}-<abi>.apk\`: the sample player (most phones and TVs: arm64-v8a)"
+            echo ""
+            echo "Kodi ${KODI_TAG} is built from source with the patches in kodi/patches for"
+            echo "\`arm64-v8a\`, \`armeabi-v7a\` and \`x86\` (KodiLib commit ${SOURCE_SHA})."
+            echo "Kodi is licensed GPL-2.0-or-later; its source is available at https://github.com/xbmc/xbmc"
+            echo "and the patches in this repository. Kodi® is a registered trademark of the XBMC Foundation;"
+            echo "this package is not endorsed by the XBMC Foundation."
+            echo ""
+            echo '```text'
+            cat dist/SOURCES.txt
+            cat dist/SHA256SUMS
+            echo '```'
+          } > dist/release-notes.md
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v${VERSION_NAME}"
+          files=(dist/*.aar dist/*.apk dist/SHA256SUMS dist/SOURCES.txt)
+          gh release create "$tag" "${files[@]}" --target "$SOURCE_SHA" --latest \
+            --title "KodiLib ${VERSION_NAME}" --notes-file dist/release-notes.md
