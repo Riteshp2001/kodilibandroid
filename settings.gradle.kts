@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "kodilibandroid"
 include(":kodi")
+include(":sample")
